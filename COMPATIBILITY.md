@@ -49,7 +49,7 @@ If you hit < −90 reliably, the **single highest-impact fix** is moving the ESP
 | 2024.x and later | ✅ Working | MQTT discovery, Energy dashboard integration |
 | Older than 2024.1 | ⚠ Likely works | Energy-dashboard wiring for the `meter_total_energy` sensor relies on `state_class: total_increasing` which is universally supported. Untested specifically. |
 
-The gateway publishes the Wallbox device with native HA entities (sensors, switches, locks, numbers, selects). No HACS component needed — it's MQTT discovery.
+The gateway publishes the Wallbox device with native HA entities (sensors, switches, locks, numbers, selects). No custom integration needed: it uses MQTT discovery.
 
 ## Protocols / firmware notes
 
