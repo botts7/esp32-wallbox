@@ -8,6 +8,7 @@
 #include <freertos/queue.h>
 #include <memory>  // shared_ptr for BAPI response drain (task #104 phase 3)
 #include "bapi.h"
+#include "wb_car_state.h"
 
 // Wallbox BLE connection manager.
 // Handles connect/reconnect, BAPI framing, PIN auth, notifications.
@@ -187,7 +188,11 @@ public:
     uint32_t nextScheduledChargeEpoch();
     // carConnected(): reflects the cached r_dat status code using the
     // same plugged-in code set as WallboxMQTT::publishCarConnected.
+    // false while the plug state is still unknown (no r_dat yet).
     bool carConnected();
+    // carConnectedState(): plugged / unplugged, or Unknown before the first
+    // status poll after boot or a reconnect (wb_car_state.h).
+    wb_car_state::Plug carConnectedState();
     // isCharging(): true only when actively charging (cached r_dat.st == 1,
     // or r_sta.charger_status == 1). Lets Resume skip its defensive hard-Stop
     // when the charger is merely paused/waiting (error-114 fix).
