@@ -923,6 +923,9 @@ void WallboxMQTT::publishCarConnected(const String& statusJson, const String& re
         if (deserializeJson(rd, realtimeJson) == DeserializationError::Ok)
             cs = rd["r"]["charger_status"] | -1;
     }
+    // No status yet (a realtime reply can land first after boot): leave the
+    // retained value alone rather than publish a false OFF (#89 follow-up).
+    if (!wb_car_state::known(wb_car_state::fromStatus(st, false))) return;
     bool connected = WallboxBLE::carConnectedFromCodes(st, cs, wallboxBLE.isLegacyPulsar());
     String topic = baseTopic() + "/car_connected";
     _client->publish(topic.c_str(), connected ? "ON" : "OFF", true);  // retain

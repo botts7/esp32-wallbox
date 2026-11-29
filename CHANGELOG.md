@@ -6,6 +6,16 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Fixed (car connected reads off after a gateway reboot, #89)
+- **`car_connected` is unknown until the first status poll**, instead of off.
+  Straight after a boot or BLE reconnect there is no `r_dat` yet, so the
+  gateway reported the car as unplugged for about 20 s, which could trip
+  automations that trigger on unplugging. Now `/api/status` reports
+  `car_connected: null` until the charger answers, MQTT keeps its retained
+  value instead of publishing OFF, and the plug-in reminder (and the
+  dashboard's plug banner) waits for a real "unplugged" reading. Reported by
+  @Selveste1.
+
 ### Fixed (BLE / WiFi scan JSON escaping and MAC input, #88)
 - **`/api/ble-scan` and `/api/wifi-scan` always return valid JSON.** Nearby BLE
   devices or WiFi networks advertising control characters (such as `0x10`),

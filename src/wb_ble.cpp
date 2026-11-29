@@ -2145,11 +2145,15 @@ uint32_t WallboxBLE::nextScheduledChargeEpoch() {
 }
 
 bool WallboxBLE::carConnected() {
+    return carConnectedState() == wb_car_state::Plug::Plugged;
+}
+
+wb_car_state::Plug WallboxBLE::carConnectedState() {
     String s; uint32_t seq;
     copyCachedStatus(s, seq);
-    if (s.isEmpty()) return false;
+    if (s.isEmpty()) return wb_car_state::Plug::Unknown;
     JsonDocument d;
-    if (deserializeJson(d, s) != DeserializationError::Ok) return false;
+    if (deserializeJson(d, s) != DeserializationError::Ok) return wb_car_state::Plug::Unknown;
     int st = d["r"]["st"] | -1;
     int cs = -1;
     String rt; copyCachedRealtime(rt, seq);
@@ -2158,7 +2162,7 @@ bool WallboxBLE::carConnected() {
         if (deserializeJson(rd, rt) == DeserializationError::Ok)
             cs = rd["r"]["charger_status"] | -1;
     }
-    return carConnectedFromCodes(st, cs, isLegacyPulsar());
+    return wb_car_state::fromStatus(st, carConnectedFromCodes(st, cs, isLegacyPulsar()));
 }
 
 bool WallboxBLE::carConnectedFromCodes(int st, int cs, bool legacyPulsar) {
@@ -2257,7 +2261,9 @@ bool WallboxBLE::startStopRedundant(bool wantStart) {
 
 bool WallboxBLE::plugReminderActive(uint32_t leadMinutes) {
     if (leadMinutes == 0) return false;     // feature disabled
-    if (carConnected()) return false;       // already plugged in — nothing to nudge
+    // Only nudge once the charger has said the cable is out: plugged in needs
+    // no nudge, and before the first status poll the plug state is unknown.
+    if (carConnectedState() != wb_car_state::Plug::Unplugged) return false;
     uint32_t next = nextScheduledChargeEpoch();
     if (next == 0) return false;            // no schedule / NTP not ready
     uint32_t now = (uint32_t)time(nullptr);

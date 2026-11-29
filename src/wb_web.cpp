@@ -804,8 +804,9 @@ String wb_buildStatusJson() {
     json += ",\"eco_smart\":" + String(wallboxBLE.ecoSmartPresent() ? "true" : "false");
     // Whether a vehicle is plugged in (r_dat.st-based, see carConnected()).
     // Surfaces a real cable signal — NB sta_connected below is the gateway's
-    // own network link, not the car.
-    json += ",\"car_connected\":" + String(wallboxBLE.carConnected() ? "true" : "false");
+    // own network link, not the car. null until the first status poll after
+    // boot or a reconnect (wb_car_state.h).
+    json += ",\"car_connected\":" + String(wb_car_state::json(wallboxBLE.carConnectedState()));
     // Charge-reminder engine (#127): UTC epoch of the next enabled
     // schedule (null when none / NTP not synced) + the plug-in nudge.
     // All surfaces (dashboard banner, Integration, Add-on) read these.
@@ -1552,7 +1553,7 @@ function updateChargeReminder(s){
   var nsc=nextChargeLocal();
   var lead=(typeof s.rem_lead==='number')?s.rem_lead:0;
   var now=Math.floor(Date.now()/1000);
-  var plug=lead>0&&!s.car_connected&&nsc&&(nsc-now)<=lead*60;
+  var plug=lead>0&&s.car_connected===false&&nsc&&(nsc-now)<=lead*60;
   if(plug){
     b.style.background='rgba(239,68,68,.10)';b.style.border='1px solid rgba(239,68,68,.35)';b.style.color='#ef4444';
     b.innerHTML='&#x1F50C; <strong>Not plugged in</strong> — scheduled charge '+(nsc?'at '+fmtCharge(nsc):'due soon')+'. Connect the cable so it can start.';
