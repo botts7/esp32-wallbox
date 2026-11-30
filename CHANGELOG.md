@@ -6,6 +6,8 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [3.2.24] - 2026-11-29
+
 ### Fixed (car connected reads off after a gateway reboot, #89)
 - **`car_connected` is unknown until the first status poll**, instead of off.
   Straight after a boot or BLE reconnect there is no `r_dat` yet, so the
