@@ -591,6 +591,15 @@ void loop() {
 #else
     const bool netConfigured = configMgr.hasWiFi();
 #endif
+    // Drive the WiFi event-driven state machine: drains any pending
+    // GOT_IP / STA_DISCONNECTED events, runs mDNS refresh, and runs the
+    // escalating watchdog (reconnect, stack restart, reboot). MUST run before
+    // the disconnected gate below: that gate returns early while the link is
+    // down, which used to skip the watchdog entirely, so a runtime drop the
+    // driver never recovered from left the gateway dark until a power cycle
+    // (#95). Safe while never-connected (tick returns early). ~10 us idle.
+    wb_net::tick();
+
     if (!netConfigured || !wb_net::isConnected() || g_bootWifiFailedAP) {
         // Boot-fail AP fallback (#182). Two exits, both bounded by the retry
         // budget so nothing loops forever:
@@ -619,12 +628,6 @@ void loop() {
         delay(10);
         return;
     }
-
-    // Drive the WiFi event-driven state machine: drains any pending
-    // GOT_IP / STA_DISCONNECTED events, runs mDNS refresh, and only
-    // fires WiFi.reconnect() if the driver's own auto-reconnect has
-    // clearly given up. Cheap (~10 us) when nothing is pending.
-    wb_net::tick();
 
     // Run MQTT loop
     wallboxMQTT.loop();
