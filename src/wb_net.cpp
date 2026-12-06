@@ -340,8 +340,11 @@ void tick() {
     // Measure the outage from the DISCONNECT, not the last GOT_IP: after days
     // of uptime the last GOT_IP is days old, which would reboot on the first
     // blip (#95). Fall back to the GOT_IP time if no disconnect was recorded.
+    // The event task can stamp the disconnect AFTER `now` was read at the top
+    // of tick(); without the clamp that wraps to ~49 days and reboots at once.
     uint32_t downSince = _lastDisconnectedAt ? _lastDisconnectedAt : _lastConnectedAt;
-    uint32_t downMs = (uint32_t)(now - downSince);
+    int32_t  downSigned = (int32_t)(now - downSince);
+    uint32_t downMs = downSigned > 0 ? (uint32_t)downSigned : 0;
     if (downMs >= kWifiRebootMs) {
         Log.println("[WiFi] down >10 min and still no link — rebooting to recover");
         delay(50);
