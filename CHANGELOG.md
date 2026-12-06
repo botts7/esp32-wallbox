@@ -6,6 +6,18 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Fixed (gateway stays offline after a WiFi drop until power-cycled, #95)
+- **The WiFi watchdog now runs while the gateway is disconnected.** The main
+  loop returned early when WiFi was down, before reaching the watchdog, so the
+  reconnect, the 3 minute WiFi stack restart and the 10 minute reboot never
+  ran after a drop at runtime. Recovery was left to the ESP32 driver, which
+  can get stuck after a mesh blip (reported on a TP-Link Deco by @route66por).
+- **Outage time is measured from the disconnect**, not from the last time the
+  gateway got an IP, and clamped so a disconnect stamped just after the
+  watchdog read the clock can no longer trigger an instant reboot.
+- Tested on device: a 5 minute outage recovered on its own with no reboot; a
+  12 minute outage rebooted at 10 minutes and came straight back.
+
 ## [3.2.24] - 2026-11-29
 
 ### Fixed (car connected reads off after a gateway reboot, #89)
