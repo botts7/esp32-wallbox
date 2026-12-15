@@ -1004,6 +1004,7 @@ void WallboxMQTT::_sendFailsafeDiscovery() {
     g_discDoc["value_template"] = "{{ 'ON' if value_json.active else 'OFF' }}";
     g_discDoc["device_class"] = "problem";
     g_discDoc["icon"] = "mdi:shield-alert";
+    g_discDoc["availability_topic"] = availTopic();   // same as the reason/age sensors
     populateDeviceBlock(g_discDoc["device"].to<JsonObject>());
     _discSerializeAndPublish(*_client, topic);
     publishDiscoveryEntity(*_client, "sensor", "failsafe_reason", "Failsafe Reason",
