@@ -1,5 +1,5 @@
 #include "bapi.h"
-#include <utility>  // std::move for ResponseParser::takeBuffer
+#include "wb_reply_buf.h"
 
 namespace bapi {
 
@@ -67,32 +67,24 @@ String buildCmd(const char* met, const char* par, int id) {
 // BLE notifications (20-byte MTU chunks).
 
 void ResponseParser::reset() {
-    _buf = "";
-    // Pre-reserve so feed()'s `_buf += c` chain doesn't trigger
-    // grow-and-copy reallocations during BLE notification handling.
-    // Each notification is 20 bytes and a full response is typically
-    // 100-3000 bytes (sometimes larger for r_log). Without reserve,
-    // a 3 KB response triggers ~6 reallocations on the NimBLE host
-    // task while web/MQTT tasks may be allocating concurrently —
-    // exactly the heap-fragmentation race that caused the /info OOM.
-    _buf.reserve(kReserveBytes);
+    // Keep the 4 KB accumulation block across commands (wb_reply_buf.h):
+    // feed()'s `_buf += c` chain then never reallocates on the NimBLE host
+    // task for a normal reply, and there is no per-command malloc(4112) to
+    // fragment internal heap on classic ESP32. A buffer that grew past
+    // kReserveBytes (r_log, or a desync up to kMaxBufBytes) is released.
+    wb_reply_buf::reset(_buf, kReserveBytes);
     _braceDepth = 0;
     _inString = false;
     _escape = false;
 }
 
 String ResponseParser::takeBuffer() {
-    // Move semantics: hands ownership of the accumulated buffer to
-    // the caller. After this call, _buf is reset to default
-    // (empty, no capacity); the NEXT reset() will reserve again.
-    // Eliminates the copy that used to happen at the call site
-    // (`_lastResponse = _parser.json()` was a full String copy).
-    String taken = std::move(_buf);
-    _buf = String();  // make sure subsequent json() / take returns empty
+    // Right-sized copy of the reply (usually a few hundred bytes); the
+    // parser keeps its 4 KB block for the next command (wb_reply_buf.h).
     _braceDepth = 0;
     _inString = false;
     _escape = false;
-    return taken;  // RVO completes the move out
+    return wb_reply_buf::take(_buf, kReserveBytes);
 }
 
 bool ResponseParser::feed(const uint8_t* data, size_t len) {
