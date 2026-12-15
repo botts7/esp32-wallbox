@@ -20,6 +20,8 @@ public:
     void publishCarConnected(const String& statusJson, const String& realtimeJson);
     void publishSettings(const String& json);
     void publishAvailability(bool online);
+    // Heartbeat failsafe state (retained) — see wb_failsafe.h.
+    void publishFailsafe();
 
     // Publish raw BAPI response on a per-method topic
     void publishResponse(const char* method, const String& json);
@@ -49,6 +51,7 @@ private:
     bool      _brokerIpValid = false;
     uint32_t  _brokerIpAt    = 0;
     void _subscribe();
+    void _sendFailsafeDiscovery();
     static void _mqttCallback(char* topic, byte* payload, unsigned int len);
 
     // 3.0 task #77 — table-driven discovery dispatcher. Built when

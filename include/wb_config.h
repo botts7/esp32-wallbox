@@ -63,6 +63,16 @@ struct WBConfig {
     // removes the MQTT entities cleanly.
     bool haDiscoveryEnabled = true;
 
+    // Heartbeat failsafe (wb_failsafe.h). Off by default. When on, the
+    // controller must send a heartbeat (MQTT <base>/cmd/heartbeat or HTTP
+    // /api/heartbeat) at least every failsafeTimeoutS, or the gateway lowers
+    // the charger to failsafeAmps. failsafeHaOffline also trips on
+    // <ha prefix>/status = offline (i.e. on every clean HA restart).
+    bool     failsafeEnabled   = false;
+    uint32_t failsafeTimeoutS  = 180;
+    uint32_t failsafeAmps      = 8;
+    bool     failsafeHaOffline = false;
+
     // Last-seen charger firmware string (GATT 0x180A 0x2A26).
     // Used to detect Wallbox-pushed auto-OTAs across our reboots.
     String lastSeenFw;

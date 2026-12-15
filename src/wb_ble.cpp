@@ -1,4 +1,5 @@
 #include "wb_ble.h"
+#include "wb_failsafe.h"
 #include "wb_log.h"
 #include "wb_config.h"
 #include "wb_health.h"
@@ -1357,6 +1358,13 @@ String WallboxBLE::_sendCommandDirect(const char* met, const char* par, uint32_t
     // write so a panic in BLE-write land tells us which command was
     // in flight. RTC NOINIT survives the reset.
     wb_health::setBreadcrumbBapi(met);
+
+    // Heartbeat failsafe: every BAPI write ends up here (web UI and
+    // /api/command via the queue, MQTT cmd/current and the raw /bapi topic,
+    // the failsafe itself), so this is the one place that lowers a w_mxI
+    // above the failsafe current while it is active. No-op otherwise.
+    char fsPar[12];
+    par = wb_failsafe::clampRequest(met, par, fsPar, sizeof(fsPar));
     _lastDirectReplied = false;   // set once a reply arrives (an empty one counts)
 
     // Serialise BAPI commands across tasks. The BLE task's own keepalive
@@ -1591,6 +1599,10 @@ String WallboxBLE::sendCommand(const char* met, const char* par, uint32_t timeou
 }
 
 void WallboxBLE::queueCommand(const char* met, const char* par) {
+    // Legacy single-slot path (no callers today) — same failsafe clamp as
+    // _sendCommandDirect so no write path can bypass it.
+    char fsPar[12];
+    par = wb_failsafe::clampRequest(met, par, fsPar, sizeof(fsPar));
     int id = _nextId++;
     _pendingCmd = bapi::buildCmd(met, par, id);
     _hasPending = true;

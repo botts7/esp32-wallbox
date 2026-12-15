@@ -20,6 +20,7 @@
 #include "wb_web_async.h"
 #include "wb_version.h"
 #include "bapi.h"
+#include "wb_failsafe.h"
 #include <ArduinoJson.h>
 
 // ---- Polling timers ----
@@ -349,6 +350,10 @@ void setup() {
     // Load config from NVS
     configMgr.begin();
 
+    // Heartbeat failsafe (/config, off by default). The timeout window starts
+    // here: a gateway that boots while the controller is down still trips.
+    wb_failsafe::begin();
+
     // Init BLE
     NimBLEDevice::init("WallboxGW");
     NimBLEDevice::setMTU(247);
@@ -576,6 +581,10 @@ void loop() {
     ArduinoOTA.handle();
     webServer.loop();
     Log.loop();
+
+    // Heartbeat failsafe — before the AP/no-WiFi early return below, so a
+    // gateway that loses WiFi (and with it the controller) still acts over BLE.
+    wb_failsafe::loop();
 
     // If in AP-only mode (no WiFi configured), just serve the portal.
     // Use wb_net's cached state here — cheaper than WiFi.status() and

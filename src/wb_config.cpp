@@ -44,6 +44,10 @@ void ConfigManager::load() {
              (uint32_t)(ESP.getEfuseMac() & 0xFFFFFF));
     _cfg.haDeviceId   = _prefs.getString("ha_devid", devIdDefault);
     _cfg.haDiscoveryEnabled = _prefs.getBool("ha_disc", true);
+    _cfg.failsafeEnabled   = _prefs.getBool("fs_en", false);
+    _cfg.failsafeTimeoutS  = _prefs.getULong("fs_to", 180);
+    _cfg.failsafeAmps      = _prefs.getULong("fs_amp", 8);
+    _cfg.failsafeHaOffline = _prefs.getBool("fs_haoff", false);
     _cfg.lastSeenFw   = _prefs.getString("last_fw", "");
 
     // FORENSIC (task #97): also log the LENGTHS so trailing whitespace,
@@ -78,6 +82,9 @@ void ConfigManager::load() {
     Log.printf("  HA:         prefix='%s' devid='%s' discovery=%s\n",
         _cfg.haDiscoveryPrefix.c_str(), _cfg.haDeviceId.c_str(),
         _cfg.haDiscoveryEnabled ? "on" : "off");
+    Log.printf("  failsafe:   %s timeout=%lus amps=%lu ha_offline=%s\n",
+        _cfg.failsafeEnabled ? "on" : "off", (unsigned long)_cfg.failsafeTimeoutS,
+        (unsigned long)_cfg.failsafeAmps, _cfg.failsafeHaOffline ? "on" : "off");
 }
 
 void ConfigManager::save() {
@@ -105,6 +112,10 @@ void ConfigManager::save() {
     _prefs.putString("ha_prefix", _cfg.haDiscoveryPrefix);
     _prefs.putString("ha_devid", _cfg.haDeviceId);
     _prefs.putBool("ha_disc", _cfg.haDiscoveryEnabled);
+    _prefs.putBool("fs_en", _cfg.failsafeEnabled);
+    _prefs.putULong("fs_to", _cfg.failsafeTimeoutS);
+    _prefs.putULong("fs_amp", _cfg.failsafeAmps);
+    _prefs.putBool("fs_haoff", _cfg.failsafeHaOffline);
     _prefs.putString("last_fw", _cfg.lastSeenFw);
     Log.println("[Config] Saved to NVS");
 }
