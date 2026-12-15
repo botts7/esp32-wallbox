@@ -19,6 +19,7 @@ static Machine g_machine;
 
 // Inputs posted from any task, consumed by loop().
 static std::atomic<uint32_t> s_hbCount{0};
+static std::atomic<uint32_t> s_hbConsumed{0};   // s_hbCount as of loop()'s last read
 static std::atomic<int8_t>   s_haStatus{-1};   // -1 none, 0 offline, 1 online
 
 // Snapshot published by loop() for readers on other tasks.
@@ -74,8 +75,11 @@ String stateJson() {
     const uint32_t now = millis();
     JsonDocument d;
     d["enabled"]            = (bool)s_enabled;
-    d["active"]             = s_enabled && s_tripped;
-    d["reason"]             = reasonStr((Reason)s_reason.load());
+    // A heartbeat that loop() hasn't consumed yet already ends the trip, so
+    // the /api/heartbeat reply right after a heartbeat reads not-active.
+    const bool hbPending = s_hbCount.load() != s_hbConsumed.load();
+    d["active"]             = s_enabled && s_tripped && !hbPending;
+    d["reason"]             = hbPending ? "none" : reasonStr((Reason)s_reason.load());
     d["amps"]               = (int)s_amps;
     d["timeout_s"]          = g_machine.config().timeoutMs / 1000;   // fixed after begin()
     d["trip_on_ha_offline"] = g_machine.config().tripOnHaOffline;
@@ -122,6 +126,7 @@ void loop() {
     const bool send = g_machine.tick(now, wallboxBLE.isConnected(), cur);
     s_tripped = g_machine.tripped();
     s_reason  = (uint8_t)g_machine.reason();
+    s_hbConsumed = hbSeen;   // after s_tripped, so readers never see a stale trip
     if (send) {
         const int amps = g_machine.config().amps;
         char par[8];
