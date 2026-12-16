@@ -6,6 +6,33 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Security
+- **The setup and config pages no longer include your saved passwords.**
+  `/config` and `/setup` open without a login (they are where you set one up),
+  and they used to fill the WiFi, MQTT and admin password fields, and the
+  charger's Bluetooth passcode, with the saved values, so anyone who could reach
+  the gateway could read them from the page source. The fields now stay empty
+  and say "Saved. Leave blank to keep it"; leaving one blank keeps the saved
+  value. The MQTT password, admin password and Bluetooth passcode have a
+  "Remove the saved..." box to clear them. A blank WiFi password with a
+  different network name is still saved as blank (open networks). If you
+  haven't set an admin password, setting one is recommended.
+
+### Fixed (classic ESP32 hangs when opening /config or /ota, #102)
+- **/config and /ota are sent in parts** (page head, body and foot), so they no
+  longer need one ~24 KB block of memory. The /config page had grown past its
+  24 KB buffer; on a classic ESP32-WROOM a failed allocation mid-send stalled
+  the response forever, pinned the memory, starved WiFi (no ping, no MQTT) and
+  left the gateway hung until power-cycled, with no watchdog reset.
+- **A stalled web response is now dropped** after 15 seconds without progress,
+  freeing its memory.
+- **The "Gateway busy" page waits for the memory the page actually needs**
+  instead of a fixed 40 KB, which a classic ESP32 rarely has, so it reloads on
+  its own again.
+- **Low-memory recovery:** if free memory stays under 10 KB for 30 seconds, the
+  gateway reboots instead of staying unreachable.
+- Thanks @joyride1176 for the report and the measurements.
+
 ### Added (heartbeat failsafe)
 - **Optional failsafe that lowers the charger to a safe current when the
   controller goes silent.** For setups where Home Assistant (or another

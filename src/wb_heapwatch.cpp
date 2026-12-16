@@ -74,7 +74,28 @@ void begin() {
     heap_caps_register_failed_alloc_callback(_onAllocFailed);
 }
 
+// Low-memory recovery (#102). A wedged web response on a classic ESP32 pinned
+// ~23 KB and starved WiFi/lwIP: no task blocked, so no watchdog fired, and the
+// gateway stayed off the network until power-cycled. If free heap stays below
+// the floor this long, reboot instead (the main loop keeps running then).
+static const uint32_t kHeapFloorBytes = 10 * 1024;
+static const uint32_t kHeapFloorMs    = 30 * 1000;
+static uint32_t       _lowSinceMs     = 0;
+
+static void _heapFloorCheck() {
+    const uint32_t now  = millis();
+    const uint32_t free = ESP.getFreeHeap();
+    if (free >= kHeapFloorBytes) { _lowSinceMs = 0; return; }
+    if (_lowSinceMs == 0) { _lowSinceMs = now ? now : 1; return; }
+    if ((uint32_t)(now - _lowSinceMs) < kHeapFloorMs) return;
+    Serial.printf("[Heap] free heap %u B under %u B for %u s, rebooting to recover\n",
+                  (unsigned)free, (unsigned)kHeapFloorBytes, (unsigned)(kHeapFloorMs / 1000));
+    delay(50);
+    ESP.restart();
+}
+
 void tick() {
+    _heapFloorCheck();
     uint32_t m = ESP.getMinFreeHeap();
     if (m >= _ev.low_min) return;
     // getMinFreeHeap() is the allocator's own watermark, so the dip itself may
