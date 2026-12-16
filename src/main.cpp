@@ -19,6 +19,7 @@
 #include "wb_net.h"
 #include "wb_web_async.h"
 #include "wb_version.h"
+#include "wb_lse.h"
 #include "bapi.h"
 #include <ArduinoJson.h>
 
@@ -742,6 +743,11 @@ void loop() {
         {
             String pubMet, pubJson;
             while (wallboxBLE.drainPendingResponsePub(pubMet, pubJson)) {
+                // A passthrough r_lse lands on the same response/r_lse topic
+                // as the cleaned cache: give it the same clean-up (strip
+                // user_id, add the solar/grid split), or the topic alternates
+                // between the two and leaks the account id (#10).
+                if (pubMet == "r_lse" && !wb_lse::cleanJson(pubJson)) continue;
                 wallboxMQTT.publishResponse(pubMet.c_str(), pubJson);
             }
         }
