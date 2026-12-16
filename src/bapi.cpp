@@ -79,8 +79,9 @@ void ResponseParser::reset() {
 }
 
 String ResponseParser::takeBuffer() {
-    // Right-sized copy of the reply (usually a few hundred bytes); the
-    // parser keeps its 4 KB block for the next command (wb_reply_buf.h).
+    // Right-sized copy of the reply (usually a few hundred bytes), so the
+    // parser keeps its 4 KB block; moved out instead if the copy can't be
+    // allocated or the reply is bigger than the block (wb_reply_buf.h).
     _braceDepth = 0;
     _inString = false;
     _escape = false;

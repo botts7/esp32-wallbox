@@ -8,14 +8,20 @@
 // Minimal stand-in for Arduino String (arduino-esp32 WString) that records its
 // capacity and heap allocations: a copy gets a right-sized block, assignment
 // never shrinks the target, and the move constructor steals the source's
-// block, leaving the source empty with no capacity.
+// block, leaving the source empty with no capacity. failNext makes the next
+// copy fail the way WString does when it can't allocate: an empty string and
+// no error.
 struct MockStr {
     static int allocs;
+    static bool failNext;
     std::string s;
     size_t cap = 0;
 
     MockStr() {}
-    MockStr(const MockStr& o) : s(o.s) { grow(o.s.size()); }
+    MockStr(const MockStr& o) {
+        if (failNext) { failNext = false; return; }   // OOM: empty, no error
+        s = o.s; grow(o.s.size());
+    }
     MockStr(MockStr&& o) : s(o.s), cap(o.cap) { o.s.clear(); o.cap = 0; }
     MockStr& operator=(const MockStr& o) { s = o.s; grow(o.s.size()); return *this; }
     MockStr& operator=(MockStr&& o) { s = o.s; grow(o.s.size()); o.s.clear(); return *this; }
@@ -27,6 +33,7 @@ private:
     void grow(size_t n) { if (n > cap) { cap = n; allocs++; } }
 };
 int MockStr::allocs = 0;
+bool MockStr::failNext = false;
 
 static const size_t kKeep = 4096;
 
@@ -78,9 +85,14 @@ int main() {
             assert(t.cap >= 9000);
         }
 
+        // A big reply moves out with its block: no second 6 KB block while
+        // the first is held, then just the normal 4 KB block is re-reserved.
         buf.append(std::string(6000, 'y'));
+        const size_t bigCap = buf.cap;
+        const int allocsBefore = MockStr::allocs;
         MockStr big = wb_reply_buf::take(buf, kKeep);
-        assert(big.length() == 6000);
+        assert(big.length() == 6000 && big.cap == bigCap);
+        assert(MockStr::allocs - allocsBefore == 1);     // only the re-reserve
         assert(buf.length() == 0 && buf.cap == kKeep);   // big block not pinned
     }
 
@@ -91,6 +103,29 @@ int main() {
         buf.append(std::string(kKeep, 'z'));
         MockStr r = wb_reply_buf::take(buf, kKeep);
         assert(r.length() == kKeep && buf.cap == kKeep);
+    }
+
+    // 5. The copy fails (tight heap): the reply is moved out, not lost, and
+    //    the block is re-reserved for the next command.
+    {
+        MockStr buf;
+        wb_reply_buf::reset(buf, kKeep);
+        const std::string json = "{\"r\":{\"cur\":16,\"st\":194}}";
+        buf.append(json);
+        MockStr::failNext = true;
+        MockStr reply = wb_reply_buf::take(buf, kKeep);
+        assert(!MockStr::failNext);              // the copy was attempted
+        assert(reply.s == json);                 // reply kept
+        assert(reply.cap == kKeep);              // it took the parser's block
+        assert(buf.length() == 0 && buf.cap == kKeep);
+    }
+
+    // 6. An empty buffer hands out an empty reply and keeps the block.
+    {
+        MockStr buf;
+        wb_reply_buf::reset(buf, kKeep);
+        MockStr r = wb_reply_buf::take(buf, kKeep);
+        assert(r.length() == 0 && buf.cap == kKeep);
     }
 
     std::printf("test_reply_buf: all passed\n");
