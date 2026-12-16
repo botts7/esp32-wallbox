@@ -17,12 +17,15 @@
 // While tripped the gateway:
 //   - sends the failsafe current (only ever lowers: a setpoint already at or
 //     below the failsafe value is left alone) and re-sends it every reapplyMs
-//     until the charger's own r.cur reports it, so a missed BLE write, a BLE
-//     reconnect or a change made outside the gateway (Wallbox app) heals;
+//     while the charger's own r.cur reports more, so a missed BLE write, a
+//     BLE reconnect or a change made outside the gateway (Wallbox app) heals.
+//     A charger that never reports r.cur (Copper SB) gets it once per trip;
 //   - clamps every current write that goes through the gateway (web UI,
-//     /api/command, MQTT cmd/current, raw BAPI over HTTP or MQTT) to the
-//     failsafe value: see clampSetCurrentPar() and its single caller in
-//     WallboxBLE::_sendCommandDirect.
+//     /api/command, MQTT cmd/current and cmd/schedule, raw BAPI over HTTP or
+//     MQTT) to the failsafe value: w_mxI (clampSetCurrentPar) and the max
+//     current of schedule writes (clampScheduleMcr), from their single caller
+//     in WallboxBLE::_sendCommandDirect. A heartbeat that has arrived but not
+//     been processed yet already lifts the clamp.
 // It never starts, stops, pauses or resumes charging.
 // The next heartbeat clears the trip; the controller then sets the current
 // it wants. Nothing is restored automatically.
@@ -114,6 +117,79 @@ inline bool clampSetCurrentPar(const char* met, const char* par, int limit,
     return true;
 }
 
+// Schedule writes carry their own max current per entry ("mcr" in the s_sch
+// JSON, and in a JSON w_sch payload). While tripped every mcr is lowered to
+// `limit`: values above it, and 0/1, which the charger reads as "no limit"
+// (its own maximum). A value that isn't a plain integer is replaced too (fail
+// closed). The legacy packed w_sch string ("<sid><start><stop><days>") has no
+// current field and passes unchanged. Note the clamped value is what the
+// charger stores, so the schedule keeps it until it is saved again.
+// Writes the result into `out` and returns how many values it replaced (0:
+// send `par` unchanged), or -1 if `out` is too small (don't send `par`).
+// Each replaced value grows by at most one character.
+constexpr const char* kSetScheduleMet    = "w_sch";
+constexpr const char* kSetAdvScheduleMet = "s_sch";
+
+inline bool isScheduleWrite(const char* met) {
+    return met && (strcmp(met, kSetScheduleMet) == 0 || strcmp(met, kSetAdvScheduleMet) == 0);
+}
+
+inline int clampScheduleMcr(const char* par, int limit, char* out, size_t outLen) {
+    if (!par) return 0;
+    if (!out || outLen == 0) return -1;
+    size_t o = 0;
+    int replaced = 0;
+    const char* p = par;
+    auto put = [&](const char* src, size_t len) -> bool {
+        if (o + len >= outLen) return false;
+        memcpy(out + o, src, len);
+        o += len;
+        return true;
+    };
+    while (*p) {
+        const char* key = strstr(p, "\"mcr\"");
+        if (!key) { if (!put(p, strlen(p))) return -1; break; }
+        const char* q = key + 5;
+        while (*q && isspace((unsigned char)*q)) q++;
+        if (*q != ':') {                       // "mcr" that isn't a key
+            if (!put(p, (size_t)(q - p))) return -1;
+            p = q;
+            continue;
+        }
+        q++;
+        while (*q && isspace((unsigned char)*q)) q++;
+        const char* v = q;                     // the value starts here
+        char* end = nullptr;
+        long val = strtol(v, &end, 10);
+        bool isInt = end && end != v &&
+                     (*end == ',' || *end == '}' || *end == ']' || *end == '\0' ||
+                      isspace((unsigned char)*end));
+        const char* vend = isInt ? end : v;
+        if (!isInt) {                          // skip a string or bare token
+            if (*vend == '"') {
+                vend++;
+                while (*vend && *vend != '"') { if (*vend == '\\' && vend[1]) vend++; vend++; }
+                if (*vend == '"') vend++;
+            } else {
+                while (*vend && *vend != ',' && *vend != '}' && *vend != ']' &&
+                       !isspace((unsigned char)*vend)) vend++;
+            }
+        }
+        if (!put(p, (size_t)(v - p))) return -1;
+        if (isInt && val > 1 && val <= limit) {
+            if (!put(v, (size_t)(vend - v))) return -1;
+        } else {
+            char num[12];
+            int n = snprintf(num, sizeof(num), "%d", limit);
+            if (!put(num, (size_t)n)) return -1;
+            replaced++;
+        }
+        p = vend;
+    }
+    out[o] = '\0';
+    return replaced;
+}
+
 class Machine {
 public:
     explicit Machine(const Config& c = Config()) : _cfg(c) {}
@@ -148,6 +224,9 @@ public:
         }
         if (!_tripped || !bleConnected) return false;
         if (chargerCur >= 0 && chargerCur <= _cfg.amps) return false;   // already safe
+        // A charger that doesn't report r.cur (-1, Copper SB) gets one send per
+        // trip: re-sending every reapplyMs can't tell whether it took.
+        if (_applied && chargerCur < 0) return false;
         if (_applied && (uint32_t)(now - _lastApply) < _cfg.reapplyMs) return false;
         _applied = true;
         _lastApply = now;
@@ -212,9 +291,13 @@ bool tripOnHaOffline();
 bool tripped();
 
 // The single clamp for every BAPI write (called from
-// WallboxBLE::_sendCommandDirect). Returns `par`, or `buf` holding the
-// failsafe current when a w_mxI above it must be lowered. Any task.
-const char* clampRequest(const char* met, const char* par, char* buf, size_t bufLen);
+// WallboxBLE::_sendCommandDirect). Returns `par`; or `buf` holding the
+// failsafe current when a w_mxI above it must be lowered; or `big` holding a
+// schedule write with its max currents lowered; or nullptr when a schedule
+// write can't be clamped (no memory): the caller must not send it. A
+// pending, not yet processed heartbeat already lifts the clamp. Any task.
+const char* clampRequest(const char* met, const char* par, char* buf, size_t bufLen,
+                         String& big);
 
 // {"enabled":..,"active":..,"reason":..,"amps":..,"timeout_s":..,
 //  "trip_on_ha_offline":..,"hb_age_s":..} for /api/status, /api/heartbeat

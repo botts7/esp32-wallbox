@@ -62,9 +62,32 @@ bool enabled()         { return s_enabled; }
 bool tripOnHaOffline() { return g_machine.config().tripOnHaOffline; }  // fixed after begin()
 bool tripped()         { return s_tripped; }
 
-const char* clampRequest(const char* met, const char* par, char* buf, size_t bufLen) {
-    if (!s_enabled || !s_tripped) return par;
+// A heartbeat that loop() hasn't consumed yet already ends the trip: a
+// controller that sends a heartbeat and immediately sets a higher current
+// must not be clamped by the up-to-one-second-old snapshot.
+static bool heartbeatPending() { return s_hbCount.load() != s_hbConsumed.load(); }
+
+const char* clampRequest(const char* met, const char* par, char* buf, size_t bufLen,
+                         String& big) {
+    if (!s_enabled || !s_tripped || heartbeatPending()) return par;
     const int limit = s_amps;
+    if (isScheduleWrite(met)) {
+        if (!par) return par;
+        const size_t len = strlen(par);
+        const size_t need = len + len / 4 + 16;   // each replaced value grows by <= 1 char
+        char* tmp = (char*)malloc(need);
+        const int n = tmp ? clampScheduleMcr(par, limit, tmp, need) : -1;
+        if (n > 0) big = tmp;
+        if (tmp) free(tmp);
+        if (n < 0 || (n > 0 && big.length() == 0)) {
+            Log.printf("[Failsafe] %s refused: no memory to clamp it (failsafe active)\n", met);
+            return nullptr;
+        }
+        if (n == 0) return par;
+        Log.printf("[Failsafe] %s: %d schedule max current(s) clamped to %d A (failsafe active)\n",
+                   met, n, limit);
+        return big.c_str();
+    }
     if (!clampSetCurrentPar(met, par, limit, buf, bufLen)) return par;
     Log.printf("[Failsafe] %s %s clamped to %d A (failsafe active)\n",
                met, par ? par : "(null)", limit);
@@ -77,7 +100,7 @@ String stateJson() {
     d["enabled"]            = (bool)s_enabled;
     // A heartbeat that loop() hasn't consumed yet already ends the trip, so
     // the /api/heartbeat reply right after a heartbeat reads not-active.
-    const bool hbPending = s_hbCount.load() != s_hbConsumed.load();
+    const bool hbPending = heartbeatPending();
     d["active"]             = s_enabled && s_tripped && !hbPending;
     d["reason"]             = hbPending ? "none" : reasonStr((Reason)s_reason.load());
     d["amps"]               = (int)s_amps;

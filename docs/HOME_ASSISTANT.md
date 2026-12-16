@@ -192,9 +192,15 @@ default), the gateway lowers the charger to the failsafe current (default 8 A)
 when no heartbeat arrives for the timeout (default 180 s), and holds it there
 until the next heartbeat. It only ever lowers the current; it never starts,
 stops or pauses charging. While it is active, every current write through the
-gateway is capped at the failsafe current.
+gateway is capped at the failsafe current, including the max current of a
+schedule saved while it is active (the charger stores the capped value, so
+save the schedule again afterwards). A charger that doesn't report its max
+current back (Copper SB) gets the failsafe current once per trip instead of
+every 30 s.
 
-Send the heartbeat at least three times per timeout. Over MQTT:
+Send the heartbeat at least three times per timeout, **not retained**: a
+retained heartbeat is replayed on every reconnect and would keep a dead
+controller looking alive. Over MQTT:
 
 ```yaml
 automation:
@@ -209,6 +215,7 @@ automation:
         data:
           topic: wallbox/<device_id>/cmd/heartbeat
           payload: "1"
+          retain: false
 ```
 
 Or over HTTP, from anything that can POST: `POST http://<gateway>/api/heartbeat`
@@ -217,7 +224,8 @@ Or over HTTP, from anything that can POST: `POST http://<gateway>/api/heartbeat`
 The state is in `/api/status` → `failsafe`, on the retained
 `wallbox/<device_id>/failsafe` topic, and in three entities created while it is
 enabled: **Failsafe Active**, **Failsafe Reason** (`boot_no_heartbeat`,
-`heartbeat_timeout`, `ha_offline`) and **Failsafe Heartbeat Age**.
+`heartbeat_timeout`, `ha_offline`) and **Failsafe Heartbeat Age** (unavailable
+until the first heartbeat).
 
 **Trip on HA offline** (off by default) also trips as soon as HA announces it is
 shutting down (`homeassistant/status` = `offline`), which includes every clean

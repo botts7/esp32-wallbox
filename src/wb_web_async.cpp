@@ -1045,7 +1045,8 @@ static void _registerBleRoutes() {
     //     so blocking here doesn't starve MQTT/WS).
     //   - Single xTaskNotifyWait with the full waitMs timeout.
     // POST /api/heartbeat — failsafe heartbeat from HTTP controllers (the
-    // HACS integration, add-on, scripts); same effect as MQTT
+    // integration from the Marketplace, or HACS on older Home Assistant;
+    // add-on, scripts); same effect as MQTT
     // <base>/cmd/heartbeat. Authenticated like /api/command, no CSRF. Never
     // touches BLE: it only posts to the failsafe's mailbox and returns its
     // state, so it is cheap enough to call every few seconds.

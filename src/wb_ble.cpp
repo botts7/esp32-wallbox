@@ -1360,12 +1360,16 @@ String WallboxBLE::_sendCommandDirect(const char* met, const char* par, uint32_t
     wb_health::setBreadcrumbBapi(met);
 
     // Heartbeat failsafe: every BAPI write ends up here (web UI and
-    // /api/command via the queue, MQTT cmd/current and the raw /bapi topic,
-    // the failsafe itself), so this is the one place that lowers a w_mxI
-    // above the failsafe current while it is active. No-op otherwise.
+    // /api/command via the queue, MQTT cmd/current, cmd/schedule and the raw
+    // /bapi topic, the failsafe itself), so this is the one place that lowers
+    // a w_mxI, or a schedule's max current, above the failsafe current while
+    // it is active. No-op otherwise. nullptr: a schedule write that couldn't
+    // be clamped (no memory) is not sent.
     char fsPar[12];
-    par = wb_failsafe::clampRequest(met, par, fsPar, sizeof(fsPar));
+    String fsBig;
+    par = wb_failsafe::clampRequest(met, par, fsPar, sizeof(fsPar), fsBig);
     _lastDirectReplied = false;   // set once a reply arrives (an empty one counts)
+    if (!par) return String();
 
     // Serialise BAPI commands across tasks. The BLE task's own keepalive
     // and the Arduino main task's polls can both end up here — without
@@ -1602,7 +1606,9 @@ void WallboxBLE::queueCommand(const char* met, const char* par) {
     // Legacy single-slot path (no callers today) — same failsafe clamp as
     // _sendCommandDirect so no write path can bypass it.
     char fsPar[12];
-    par = wb_failsafe::clampRequest(met, par, fsPar, sizeof(fsPar));
+    String fsBig;
+    par = wb_failsafe::clampRequest(met, par, fsPar, sizeof(fsPar), fsBig);
+    if (!par) return;
     int id = _nextId++;
     _pendingCmd = bapi::buildCmd(met, par, id);
     _hasPending = true;

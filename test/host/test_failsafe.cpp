@@ -69,10 +69,18 @@ int main() {
         assert(m.tripped());
         assert(m.tick(200500, true, 25));
     }
-    // Unknown charger current (-1) still sends.
+    // Unknown charger current (-1, e.g. Copper SB): sends once per trip, no
+    // 30 s re-sends; a later report above the limit resumes them; a new trip
+    // sends again.
     {
         Machine m(cfg()); m.begin(0);
         assert(m.tick(180000, true, -1));
+        assert(!m.tick(210000, true, -1));
+        assert(!m.tick(600000, true, -1));
+        assert(m.tick(600001, true, 25));        // reports more: re-send
+        m.heartbeat(700000);
+        assert(m.tick(700000 + 180000, true, -1));   // next trip: one send
+        assert(!m.tick(700000 + 300000, true, -1));
     }
     // homeassistant/status offline trips immediately; online alone does not
     // clear the trip; the next heartbeat does.
@@ -136,6 +144,49 @@ int main() {
         char tiny[2];
         assert(!clampSetCurrentPar("w_mxI", "25", 8, tiny, sizeof(tiny)));   // no room: caller keeps par
     }
+    // Schedule writes: every mcr above the limit, or 0/1 ("no limit"), or
+    // not a plain integer, is lowered; the packed legacy w_sch string and
+    // values at or below the limit pass unchanged.
+    {
+        char out[256];
+        assert(isScheduleWrite("s_sch") && isScheduleWrite("w_sch"));
+        assert(!isScheduleWrite("w_mxI") && !isScheduleWrite(nullptr));
+
+        const char* one = "{\"schedules\":[{\"sid\":0,\"start\":2200,\"stop\":600,"
+                          "\"days\":[1,1,1,1,1,0,0],\"mcr\":32,\"type\":0,\"enabled\":1}]}";
+        assert(clampScheduleMcr(one, 8, out, sizeof(out)) == 1);
+        assert(std::strstr(out, "\"mcr\":8,") && !std::strstr(out, "32"));
+        assert(std::strstr(out, "\"start\":2200") && std::strstr(out, "\"enabled\":1}]}"));
+
+        const char* many = "{\"schedules\":[{\"sid\":0,\"mcr\": 16},{\"sid\":1,\"mcr\":6},"
+                           "{\"sid\":2,\"mcr\":0},{\"sid\":3,\"mcr\":1}]}";
+        assert(clampScheduleMcr(many, 8, out, sizeof(out)) == 3);
+        assert(std::strcmp(out, "{\"schedules\":[{\"sid\":0,\"mcr\": 8},{\"sid\":1,\"mcr\":6},"
+                                "{\"sid\":2,\"mcr\":8},{\"sid\":3,\"mcr\":8}]}") == 0);
+
+        assert(clampScheduleMcr("{\"mcr\":8}", 8, out, sizeof(out)) == 0);        // at the limit
+        assert(clampScheduleMcr("{\"mcr\":\"20\"}", 8, out, sizeof(out)) == 1);  // quoted: fail closed
+        assert(std::strcmp(out, "{\"mcr\":8}") == 0);
+        assert(clampScheduleMcr("{\"mcr\":null}", 8, out, sizeof(out)) == 1);
+        assert(std::strcmp(out, "{\"mcr\":8}") == 0);
+        assert(clampScheduleMcr("{\"mcr\":12.5}", 8, out, sizeof(out)) == 1);
+        assert(std::strcmp(out, "{\"mcr\":8}") == 0);
+        assert(clampScheduleMcr("{\"x\":\"mcr\"}", 8, out, sizeof(out)) == 0);   // not a key
+        assert(std::strcmp(out, "{\"x\":\"mcr\"}") == 0);
+        assert(clampScheduleMcr("012200060062", 8, out, sizeof(out)) == 0);   // legacy packed w_sch
+        assert(std::strcmp(out, "012200060062") == 0);
+        assert(clampScheduleMcr(nullptr, 8, out, sizeof(out)) == 0);
+
+        // Growth: 0 -> 16 is one character longer per entry.
+        const char* grow = "[{\"mcr\":0},{\"mcr\":1}]";
+        assert(clampScheduleMcr(grow, 16, out, sizeof(out)) == 2);
+        assert(std::strcmp(out, "[{\"mcr\":16},{\"mcr\":16}]") == 0);
+
+        // Too small: -1, the caller must not send.
+        char tiny[8];
+        assert(clampScheduleMcr(one, 8, tiny, sizeof(tiny)) == -1);
+    }
+
     // Clamp only while tripped and only downwards.
     {
         Machine m(cfg()); m.begin(0);

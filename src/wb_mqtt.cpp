@@ -9,6 +9,7 @@
 #include "wb_failsafe.h"
 #include <WiFi.h>
 #include <ArduinoJson.h>
+#include <Preferences.h>
 
 // Topic helpers using NVS config. The base is namespaced per gateway
 // (`wallbox/<haDeviceId>`) so two chargers never publish to the same
@@ -983,16 +984,37 @@ void WallboxMQTT::publishFailsafe() {
 // a heartbeat-age sensor on the same device. Published on every (re)connect.
 // With the failsafe off, the retained configs are cleared so HA drops the
 // entities after the setting is turned off.
+// Whether this gateway has published the failsafe discovery configs, kept in
+// NVS so a gateway that never enabled the failsafe publishes nothing at all,
+// and one that had it on clears its three entities once after it is turned
+// off (not on every reconnect).
+static bool _fsDiscoveryPublished() {
+    Preferences p;
+    if (!p.begin("wbfs", true)) return false;
+    bool v = p.getBool("disc", false);
+    p.end();
+    return v;
+}
+static void _setFsDiscoveryPublished(bool v) {
+    if (_fsDiscoveryPublished() == v) return;   // no flash write when unchanged
+    Preferences p;
+    if (!p.begin("wbfs", false)) return;
+    p.putBool("disc", v);
+    p.end();
+}
+
 void WallboxMQTT::_sendFailsafeDiscovery() {
     if (!isConnected()) return;
     const WBConfig& cfg = configMgr.get();
     if (!cfg.haDiscoveryEnabled) return;
     String topic = cfg.haDiscoveryPrefix + "/binary_sensor/" + cfg.haDeviceId + "/failsafe_active/config";
+    String pre = cfg.haDiscoveryPrefix + "/sensor/" + cfg.haDeviceId;
     if (!wb_failsafe::enabled()) {
+        if (!_fsDiscoveryPublished()) return;   // nothing to clear
         _client->publish(topic.c_str(), "", true);
-        String pre = cfg.haDiscoveryPrefix + "/sensor/" + cfg.haDeviceId;
         _client->publish((pre + "/failsafe_reason/config").c_str(), "", true);
         _client->publish((pre + "/failsafe_heartbeat_age/config").c_str(), "", true);
+        _setFsDiscoveryPublished(false);
         return;
     }
     String st = baseTopic() + "/failsafe";
@@ -1010,9 +1032,31 @@ void WallboxMQTT::_sendFailsafeDiscovery() {
     publishDiscoveryEntity(*_client, "sensor", "failsafe_reason", "Failsafe Reason",
         "mdi:shield-search", st.c_str(), "{{ value_json.reason }}",
         nullptr, nullptr, nullptr, nullptr, "diagnostic");
-    publishDiscoveryEntity(*_client, "sensor", "failsafe_heartbeat_age", "Failsafe Heartbeat Age",
-        "mdi:heart-pulse", st.c_str(), "{{ value_json.hb_age_s }}",
-        "s", "duration", nullptr, "measurement", "diagnostic");
+
+    // Heartbeat Age: hb_age_s is null until the first heartbeat, which a
+    // duration sensor would log as non-numeric. A second availability source
+    // on the same topic keeps it unavailable until there is a number.
+    _discPrep();
+    g_discDoc["name"] = "Failsafe Heartbeat Age";
+    g_discDoc["unique_id"] = cfg.haDeviceId + "_failsafe_heartbeat_age";
+    g_discDoc["default_entity_id"] = String("sensor.") + cfg.haDeviceId + "_failsafe_heartbeat_age";
+    g_discDoc["state_topic"] = st;
+    g_discDoc["value_template"] = "{{ value_json.hb_age_s }}";
+    g_discDoc["icon"] = "mdi:heart-pulse";
+    g_discDoc["unit_of_measurement"] = "s";
+    g_discDoc["device_class"] = "duration";
+    g_discDoc["state_class"] = "measurement";
+    g_discDoc["entity_category"] = "diagnostic";
+    JsonArray av = g_discDoc["availability"].to<JsonArray>();
+    av.add<JsonObject>()["topic"] = availTopic();
+    JsonObject hbAv = av.add<JsonObject>();
+    hbAv["topic"] = st;
+    hbAv["value_template"] = "{{ 'online' if value_json.hb_age_s is number else 'offline' }}";
+    g_discDoc["availability_mode"] = "all";
+    populateDeviceBlock(g_discDoc["device"].to<JsonObject>());
+    _discSerializeAndPublish(*_client, pre + "/failsafe_heartbeat_age/config");
+
+    _setFsDiscoveryPublished(true);
 }
 
 void WallboxMQTT::publishResponse(const char* method, const String& json) {

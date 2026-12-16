@@ -898,7 +898,8 @@ String wb_buildStatusJson() {
 }
 
 // POST /api/heartbeat — heartbeat for the failsafe from HTTP controllers (the
-// HACS integration, add-on, scripts). Same effect as MQTT <base>/cmd/heartbeat.
+// integration from the Marketplace, or HACS on older Home Assistant; add-on,
+// scripts). Same effect as MQTT <base>/cmd/heartbeat.
 // Authenticated like /api/command; no CSRF (machine client). Returns the
 // failsafe state so the caller can see it is enabled and not tripped.
 static void handleApiHeartbeat() {
@@ -3147,10 +3148,8 @@ String wb_buildConfigPage() {
     page += "</select></div></div>";
     page += "<div class='row'><div><label>Heartbeat timeout (s)</label><input type='number' name='fs_to' min='60' max='3600' value='" + String(cfg.failsafeTimeoutS) + "'></div>";
     page += "<div><label>Failsafe current (A)</label><input type='number' name='fs_amp' min='6' max='32' value='" + String(cfg.failsafeAmps) + "'></div></div>";
-    page += "<p class='help' style='margin:4px 0 0'>For setups where Home Assistant (or another controller) does the load balancing. "
-            "The controller sends a heartbeat to MQTT <code>&lt;base&gt;/cmd/heartbeat</code> or HTTP <code>POST /api/heartbeat</code>. "
-            "If none arrives within the timeout (also counted from boot), the gateway lowers the charger to the failsafe current over BLE "
-            "and holds it there until the next heartbeat; it never starts, stops or pauses charging, and never raises the current.</p>";
+    page += "<p class='help' style='margin:4px 0 0'>No heartbeat (MQTT <code>&lt;base&gt;/cmd/heartbeat</code> or <code>POST /api/heartbeat</code>) "
+            "within the timeout: the charger is lowered to the failsafe current until the next one. See docs/HOME_ASSISTANT.md.</p>";
     page += "</div></div>";
 
     // ---------- Save button (outside panels so always visible) ----------
