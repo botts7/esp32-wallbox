@@ -1320,10 +1320,10 @@ static const char* DASH_BODY_SOURCE = R"HTML(
     <text id='pf-live' x='158' y='112' text-anchor='middle' font-size='12' fill='var(--text)' font-weight='700'></text>
     <g id='pf-node-solar'><circle cx='160' cy='44' r='30' fill='rgba(245,158,11,.10)' stroke='#f59e0b' stroke-width='1.6'/><text x='160' y='42' text-anchor='middle' font-size='18' style='-webkit-user-select:none;user-select:none'>&#x2600;&#xFE0F;</text><text id='pf-solar-kwh' x='160' y='58' text-anchor='middle' font-size='11' fill='var(--text)' font-weight='700'>--</text><text x='160' y='88' text-anchor='middle' font-size='11' fill='var(--text2)' font-weight='500'>Solar</text></g>
     <g><circle cx='46' cy='140' r='30' fill='var(--elevated)' stroke='var(--primary)' stroke-width='1.6'/><text x='46' y='136' text-anchor='middle' font-size='18' style='-webkit-user-select:none;user-select:none'>&#x1F50C;</text><text id='pf-grid-kwh' x='46' y='156' text-anchor='middle' font-size='11' fill='var(--text)' font-weight='700'>--</text><text x='46' y='186' text-anchor='middle' font-size='11' fill='var(--text2)' font-weight='500'>Grid</text></g>
-    <g><circle cx='274' cy='140' r='32' fill='var(--elevated)' stroke='var(--border)' stroke-width='1.6'/><text x='274' y='128' text-anchor='middle' font-size='20' style='-webkit-user-select:none;user-select:none'>&#x1F697;</text><g id='pf-battery' transform='translate(263,138)'><rect x='0' y='0' width='22' height='7' rx='1.2' fill='var(--surface)' stroke='var(--text3)' stroke-width='.7'/><rect x='22' y='2' width='1.6' height='3' fill='var(--text3)'/><rect id='pf-batt-1' x='1.6' y='1.5' width='5.5' height='4' rx='.5' fill='var(--success)' opacity='0'/><rect id='pf-batt-2' x='8.4' y='1.5' width='5.5' height='4' rx='.5' fill='var(--success)' opacity='0'/><rect id='pf-batt-3' x='15.2' y='1.5' width='5.5' height='4' rx='.5' fill='var(--success)' opacity='0'/></g><text id='pf-car-kwh' x='274' y='156' text-anchor='middle' font-size='11' fill='var(--text)' font-weight='700'>--</text><text id='pf-plugin' x='274' y='156' text-anchor='middle' font-size='10' fill='var(--accent)' font-weight='700' style='display:none'>&#x1F50C; Plug in</text><text x='274' y='186' text-anchor='middle' font-size='11' fill='var(--text2)' font-weight='500'>Vehicle</text></g>
+    <g><circle cx='274' cy='140' r='32' fill='var(--elevated)' stroke='var(--border)' stroke-width='1.6'/><text x='274' y='128' text-anchor='middle' font-size='20' style='-webkit-user-select:none;user-select:none'>&#x1F697;</text><g id='pf-battery' transform='translate(263,138)'><rect x='0' y='0' width='22' height='7' rx='1.2' fill='var(--surface)' stroke='var(--text3)' stroke-width='.7'/><rect x='22' y='2' width='1.6' height='3' fill='var(--text3)'/><rect id='pf-batt-1' x='1.6' y='1.5' width='5.5' height='4' rx='.5' fill='var(--success)' opacity='0'/><rect id='pf-batt-2' x='8.4' y='1.5' width='5.5' height='4' rx='.5' fill='var(--success)' opacity='0'/><rect id='pf-batt-3' x='15.2' y='1.5' width='5.5' height='4' rx='.5' fill='var(--success)' opacity='0'/></g><text id='pf-car-kwh' x='274' y='156' text-anchor='middle' font-size='11' fill='var(--text)' font-weight='700'>--</text><text id='pf-plugin' x='274' y='156' text-anchor='middle' font-size='10' fill='var(--accent)' font-weight='700' style='display:none'>Plug in</text><text id='pf-car-label' x='274' y='186' text-anchor='middle' font-size='11' fill='var(--text2)' font-weight='500'>Vehicle</text></g>
   </svg>
   <div style='display:flex;justify-content:space-between;font-size:.85em;padding:10px 14px 4px;border-top:1px solid var(--border);margin-top:8px'>
-    <span style='color:var(--text2)'>Since plugged in</span><span id='pf-session' style='font-weight:600;font-variant-numeric:tabular-nums'>--</span>
+    <span id='pf-session-label' style='color:var(--text2)'>Since plugged in</span><span id='pf-session' style='font-weight:600;font-variant-numeric:tabular-nums'>--</span>
   </div>
 </div>
 
@@ -1426,17 +1426,21 @@ function _pfBatteryAnimate(on){
 function _pfRender(){
   var cp=_pfState.cp,h=_pfState.house,sp=_pfState.surplus;
   function _kw(v){return (typeof v==='number')?v.toFixed(2)+' kW':'--'}
-  _setText('pf-solar-kwh',_kw(sp));                                 // live solar surplus
-  _setText('pf-grid-kwh',_kw(typeof h==='number'?Math.max(0,h/1000):null));  // live grid IMPORT (>=0; export = surplus, shown on Solar)
+  var charging=(typeof cp==='number'&&cp>0.05);
+  // Live split of the car's draw (#10), shown like the Wallbox app: while
+  // charging, Solar = solar INTO the car and Grid = grid INTO the car. Surplus
+  // is the solar AVAILABLE incl. what the car already takes, so solar covers
+  // up to it and the grid the rest (same rule as wb_lse_split.h). Not charging:
+  // Solar = surplus available, Grid = live house import from the r_dca meter.
+  var solarKw=charging?Math.min(cp,Math.max(0,sp||0)):0,gridKw=charging?Math.max(0,cp-Math.max(0,sp||0)):0;
+  _setText('pf-solar-kwh',charging?_kw(solarKw):_kw(sp));
+  _setText('pf-grid-kwh',charging?_kw(gridKw):_kw(typeof h==='number'?Math.max(0,h/1000):null));
   _setText('pf-car-kwh',_kw(cp));                                   // live charge power
+  _setText('pf-live','');
   // Footer: cumulative since-plugged-in split — solar USED (green) vs grid.
   var gp=_pfState.green,grp=_pfState.grid;
-  if(typeof gp==='number'||typeof grp==='number'){_setText('pf-session','☀️ '+(gp||0).toFixed(2)+'  🔌 '+(grp||0).toFixed(2)+' kWh')}
-  var charging=(typeof cp==='number'&&cp>0.05);
-  // Approximate the live split from solar surplus: solar covers up to its
-  // available kW, grid makes up the remainder. Lines only flow while charging.
-  var hasSolar=charging&&(sp||0)>0.05;
-  var hasGrid=charging&&((cp||0)-(sp||0)>0.05);
+  if(_pfState.conn===false){_setText('pf-session','--')}else if(typeof gp==='number'||typeof grp==='number'){_setText('pf-session','☀️ '+(gp||0).toFixed(2)+'  🔌 '+(grp||0).toFixed(2)+' kWh')}
+  var hasSolar=solarKw>0.05,hasGrid=gridKw>0.05;
   if(charging&&!hasSolar&&!hasGrid)hasGrid=true;   // unknown split -> default grid
   var sl=document.getElementById('pf-solar-line'),gl=document.getElementById('pf-grid-line');
   if(sl)sl.style.opacity=hasSolar?'1':'0';
@@ -1446,6 +1450,8 @@ function _pfRender(){
   // Plug-in prompt: when the car isn't connected, swap the vehicle kW for a
   // "Plug in" cue (mirrors the official app's connect-cable visual).
   var conn=_pfState.conn,plug=document.getElementById('pf-plugin'),ck=document.getElementById('pf-car-kwh'),bat=document.getElementById('pf-battery');
+  // Unplugged reads as unplugged, not 'Since plugged in' (13 Dec 2026).
+  _setText('pf-car-label',conn===false?'Unplugged':'Vehicle');_setText('pf-session-label',conn===false?'Not plugged in':'Since plugged in');
   if(conn===false){if(plug)plug.style.display='';if(ck)ck.style.display='none';if(bat)bat.style.display='none'}
   else{if(plug)plug.style.display='none';if(ck)ck.style.display='';if(bat)bat.style.display=''}
 }

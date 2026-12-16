@@ -1,6 +1,7 @@
 #include "wb_ble.h"
 #include "wb_log.h"
 #include "wb_config.h"
+#include "wb_lse.h"
 #include "wb_health.h"
 #include "wb_zentri_normalize.h"
 #include "wb_time_sync.h"
@@ -1765,7 +1766,7 @@ void WallboxBLE::_pollStatus() {
         // read path). Cheap insurance; not a confirmed root cause.
         lse = String();
         if (err == DeserializationError::Ok) {
-            if (d["r"].is<JsonObject>()) d["r"].remove("user_id");
+            wb_lse::cleanDoc(d);   // strip user_id + add the solar/grid split (#10)
             String clean;
             serializeJson(d, clean);
             _storeCache(_cachedLseJson, _seqLse, clean);
