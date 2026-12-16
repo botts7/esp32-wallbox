@@ -39,6 +39,13 @@ static const uint32_t kRecentStartMs = 20000;  // a second start within this is 
 // After a stop is actually sent, wait this long before an s_cmode so the
 // session has left st 2 (where s_cmode is rejected).
 static const uint32_t kSettleBeforeCmodeMs = 3000;
+// A start that follows a pause-clearing s_cmode (the pause-aware start) waits
+// up to this long, re-reading r_dat every kCmodePollMs, for the charger to
+// leave st 4 before deciding on w_cha 1. On a MAX with Eco-Smart off the
+// s_cmode alone resumes the session; reading too soon still saw st 4, so the
+// w_cha 1 that followed toggled it back to paused (#105).
+static const uint32_t kCmodeSettleMs = 6000;
+static const uint32_t kCmodePollMs = 1000;
 
 enum class Kind { None, Start, Stop };
 enum class Verdict { Send, Skip, Unreadable };
@@ -54,6 +61,10 @@ bool validStatus(const String& rdatReply);
 // st 1 (charging) or 2 (waiting for the car), or delivering >= 0.5 kW.
 // Returns false for an unparseable / error reply.
 bool sessionStarted(const String& rdatReply);
+
+// True while a fresh r_dat still says paused (st 4), i.e. a just-sent s_cmode
+// hasn't taken effect yet. False for any other state or an unreadable reply.
+bool stillPaused(const String& rdatReply);
 
 // The decision for a frame of `kind`, given whether the same kind was sent
 // within its window and a fresh r_dat (empty when it couldn't be read).
