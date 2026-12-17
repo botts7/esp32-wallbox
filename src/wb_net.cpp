@@ -11,13 +11,22 @@
 
 namespace wb_net {
 
-// Rebuild mDNS responder + service records. Used both at initial
-// boot (after the blocking connect succeeds) and on every GOT_IP
-// after a reconnect — the mDNS bind is IP-scoped, so a new IP
-// invalidates the previous responder. addService() calls must
-// re-run too or service-discovery clients won't see http/telnet.
+// Start (or, on Ethernet, rebuild) the mDNS responder + service records.
+//
+// WiFi: started once, on the first GOT_IP. The IDF mDNS component follows
+// the WiFi STA interface itself (it registers its own WIFI/IP event
+// handlers, takes the interface down on disconnect, back up and announces
+// on GOT_IP, and reads the current IP when it answers), so a reconnect
+// needs nothing from us. Tearing it down with MDNS.end() on every reconnect
+// raced the mDNS task: a packet being parsed while mdns_free() ran crashed
+// in _mdns_remove_scheduled_answer (LoadProhibited, #107).
+//
+// Ethernet (W5500): our own esp_netif, which the mDNS component does not
+// follow, so every new lease still rebinds it (#62).
 //
 // Safe to call from main task only — uses LWIP API.
+static bool _mdnsStarted = false;
+
 static void _setupMdns() {
     MDNS.end();
     bool ok = false;
@@ -29,6 +38,7 @@ static void _setupMdns() {
         Log.println("[mDNS] failed to start — use IP address directly");
         return;
     }
+    _mdnsStarted = true;
     MDNS.addService("http", "tcp", 80);
     MDNS.addServiceTxt("http", "tcp", "device", "wallbox-gateway");
     MDNS.addServiceTxt("http", "tcp", "version", WB_VERSION);
@@ -315,11 +325,10 @@ void tick() {
     }
     if (_pendingMdnsRefresh) {
         _pendingMdnsRefresh = false;
-        // mDNS responder is bound to the IP; on a new GOT_IP the bind
-        // is stale. Tear down + rebuild with the service records too,
-        // otherwise post-reconnect discovery clients see the host but
-        // not the http/telnet services.
-        _setupMdns();
+        // First GOT_IP of the boot (or a start that failed): start mDNS.
+        // After that the mDNS component handles reconnects itself; see
+        // _setupMdns() for why we no longer tear it down here (#107).
+        if (!_mdnsStarted) _setupMdns();
     }
 
     // ---- Explicit reconnect gate ----
