@@ -6,6 +6,17 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Fixed (Pulsar MAX start re-pauses the session, #105)
+- **A start on a paused MAX now charges first time.** The pause-aware start
+  sends `s_cmode` to clear the pause and then `w_cha 1`, but the stop guard
+  read `r_dat` before the charger had acted on `s_cmode`, still saw it
+  paused, and sent `w_cha 1`, which a MAX treats as a toggle and paused the
+  session again. After a pause-clearing `s_cmode` the start now re-reads
+  `r_dat` every second, for up to 6 s, until the charger leaves the paused
+  state: if it resumed, `w_cha 1` is skipped; if Eco-Smart re-queued it,
+  `w_cha 1` still goes out so a forced start holds. Tested on a Pulsar MAX
+  with MQTT `cmd/charging` stop then start.
+
 ### Added (heartbeat failsafe)
 - **Optional failsafe that lowers the charger to a safe current when the
   controller goes silent.** For setups where Home Assistant (or another
