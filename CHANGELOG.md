@@ -6,6 +6,41 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Added (heartbeat failsafe)
+- **Optional failsafe that lowers the charger to a safe current when the
+  controller goes silent.** For setups where Home Assistant (or another
+  controller) does the household load balancing: if it stops (restart, crash,
+  broker down, the gateway losing WiFi), the last setpoint would otherwise stay
+  on the charger indefinitely and can trip the main breaker. Off by default;
+  turn it on in `/config` → Heartbeat Failsafe.
+- **Heartbeat** over MQTT (`<base>/cmd/heartbeat`, any payload) or HTTP
+  (`POST /api/heartbeat`, authenticated like `/api/command`). No heartbeat for
+  the timeout (default 180 s, 60-3600, also counted from boot) trips the
+  failsafe; the next heartbeat clears it, at once for the clamp (a current set
+  right after a heartbeat isn't held back). Publish the MQTT heartbeat
+  non-retained: a retained one replays on every reconnect.
+- **While tripped** the gateway sends the failsafe current (default 8 A, 6-32)
+  over BLE, re-sends it every 30 s while the charger reports more (so a missed
+  write, a BLE reconnect or a change from the Wallbox app is undone; a charger
+  that doesn't report its current, such as the Copper SB, gets it once per
+  trip), and lowers every current write that goes through the gateway: web UI,
+  `/api/command` (`current` and raw `bapi`), MQTT `cmd/current` and the raw
+  `/bapi` topic, plus the max current of schedule writes (`s_sch`/`w_sch`,
+  including MQTT `cmd/schedule`; the charger stores the capped value), all
+  through one shared clamp in the BLE send path. It only
+  ever lowers the current and never starts, stops, pauses or resumes charging.
+  Works without WiFi/MQTT: it reads the charger's current from the BLE cache.
+- **Trip on HA offline** (separate option, off by default): also trip on
+  `<ha prefix>/status` = `offline`, which happens on every clean HA restart.
+- **State** in `/api/status` (`failsafe` object), in the `/api/heartbeat` reply
+  and on the retained `<base>/failsafe` topic, with three HA discovery entities
+  (Failsafe Active, Failsafe Reason, Failsafe Heartbeat Age) while enabled.
+  Heartbeat Age stays unavailable until the first heartbeat. A gateway that
+  never enabled the failsafe publishes no discovery for it; turning it off
+  removes the three entities once.
+- The state machine and the clamp are plain C++ with a host unit test
+  (`test/host/test_failsafe.cpp`).
+
 ### Fixed (heap fragmentation from the BLE response parser on classic ESP32)
 - **The response parser reuses one 4 KB buffer** instead of reserving a fresh
   4 KB block for every BAPI command and handing it out with each reply. On a

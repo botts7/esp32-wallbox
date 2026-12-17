@@ -1,4 +1,5 @@
 #include "wb_web.h"
+#include "wb_failsafe.h"
 #include "wb_config.h"
 #include "wb_control.h"
 #include "wb_cmd.h"
@@ -889,8 +890,22 @@ String wb_buildStatusJson() {
     // Single source of truth: the Integration + Add-on read this instead of
     // guessing from gen.
     json += ",\"schedule_paused\":" + String(wallboxBLE.schedulePaused() ? "true" : "false");
+    // Heartbeat failsafe state (wb_failsafe.h): enabled/active/reason/amps/
+    // timeout_s/trip_on_ha_offline/hb_age_s. "enabled":false when off.
+    json += ",\"failsafe\":" + wb_failsafe::stateJson();
     json += "}";
     return json;
+}
+
+// POST /api/heartbeat — heartbeat for the failsafe from HTTP controllers (the
+// integration from the Marketplace, or HACS on older Home Assistant; add-on,
+// scripts). Same effect as MQTT <base>/cmd/heartbeat.
+// Authenticated like /api/command; no CSRF (machine client). Returns the
+// failsafe state so the caller can see it is enabled and not tripped.
+static void handleApiHeartbeat() {
+    if (!checkAuth()) return;
+    wb_failsafe::noteHeartbeat("http");
+    http.send(200, "application/json", wb_failsafe::stateJson());
 }
 
 static void handleApiStatus() {
@@ -3127,6 +3142,20 @@ String wb_buildConfigPage() {
     page += String("<option value='1'") + (cfg.haDiscoveryEnabled ? " selected" : "") + ">On &mdash; create HA entities via MQTT</option>";
     page += String("<option value='0'") + (!cfg.haDiscoveryEnabled ? " selected" : "") + ">Off &mdash; I use the HACS Integration</option>";
     page += "</select><p class='help' style='margin:4px 0 0'>Turn <b>Off</b> if you add the charger to HA with the HACS Integration instead &mdash; avoids duplicate entities. Off removes the MQTT entities from HA.</p></div><div></div></div>";
+    // Heartbeat failsafe (wb_failsafe.h). Off by default.
+    page += "<h3 style='margin:18px 0 6px;font-size:1em'>&#x1F6E1; Heartbeat Failsafe</h3>";
+    page += "<div class='row'><div><label>Failsafe</label><select name='fs_en'>";
+    page += String("<option value='0'") + (!cfg.failsafeEnabled ? " selected" : "") + ">Off</option>";
+    page += String("<option value='1'") + (cfg.failsafeEnabled ? " selected" : "") + ">On &mdash; lower the current when the heartbeat stops</option>";
+    page += "</select></div>";
+    page += "<div><label>Trip on HA offline</label><select name='fs_haoff'>";
+    page += String("<option value='0'") + (!cfg.failsafeHaOffline ? " selected" : "") + ">No</option>";
+    page += String("<option value='1'") + (cfg.failsafeHaOffline ? " selected" : "") + ">Yes &mdash; also on every clean HA restart</option>";
+    page += "</select></div></div>";
+    page += "<div class='row'><div><label>Heartbeat timeout (s)</label><input type='number' name='fs_to' min='60' max='3600' value='" + String(cfg.failsafeTimeoutS) + "'></div>";
+    page += "<div><label>Failsafe current (A)</label><input type='number' name='fs_amp' min='6' max='32' value='" + String(cfg.failsafeAmps) + "'></div></div>";
+    page += "<p class='help' style='margin:4px 0 0'>No heartbeat (MQTT <code>&lt;base&gt;/cmd/heartbeat</code> or <code>POST /api/heartbeat</code>) "
+            "within the timeout: the charger is lowered to the failsafe current until the next one. See docs/HOME_ASSISTANT.md.</p>";
     page += "</div></div>";
 
     // ---------- Save button (outside panels so always visible) ----------
@@ -3640,6 +3669,16 @@ String wb_applySaveForm(std::function<String(const char*)> getArg) {
     // Only change when the select is present (it's Advanced-panel only) so a
     // wizard save can't silently disable discovery.
     if (getArg("ha_disc").length()) cfg.haDiscoveryEnabled = getArg("ha_disc") != "0";
+    // Heartbeat failsafe — Advanced-panel only, so guarded like ha_disc: a
+    // wizard save leaves it untouched.
+    if (getArg("fs_en").length())    cfg.failsafeEnabled = getArg("fs_en") == "1";
+    if (getArg("fs_haoff").length()) cfg.failsafeHaOffline = getArg("fs_haoff") == "1";
+    if (getArg("fs_to").length()) {
+        long to = getArg("fs_to").toInt();
+        cfg.failsafeTimeoutS = wb_failsafe::clampTimeoutS(to > 0 ? (uint32_t)to : 0);
+    }
+    if (getArg("fs_amp").length())
+        cfg.failsafeAmps = (uint32_t)wb_failsafe::clampAmps((int)getArg("fs_amp").toInt());
     if (cfg.mqttPort == 0) cfg.mqttPort = 1883;
     if (cfg.statusPollMs < 1000) cfg.statusPollMs = 10000;
     if (cfg.realtimePollMs < 1000) cfg.realtimePollMs = 30000;
@@ -3732,6 +3771,10 @@ String wb_buildConfigExportJson() {
     d["ha_prefix"]    = c.haDiscoveryPrefix;
     d["ha_devid"]     = c.haDeviceId;
     d["ha_disc"]      = c.haDiscoveryEnabled;
+    d["fs_en"]        = c.failsafeEnabled;
+    d["fs_to"]        = c.failsafeTimeoutS;
+    d["fs_amp"]       = c.failsafeAmps;
+    d["fs_haoff"]     = c.failsafeHaOffline;
     String body;
     serializeJsonPretty(d, body);
     return body;
@@ -3780,6 +3823,10 @@ ImportResult wb_applyConfigImport(const String& jsonBody) {
     }
     if (d["ctrl_owner"].is<const char*>()) c.controlOwner = d["ctrl_owner"].as<const char*>();
     if (d["ha_disc"].is<bool>()) c.haDiscoveryEnabled = d["ha_disc"].as<bool>();
+    if (d["fs_en"].is<bool>())        c.failsafeEnabled = d["fs_en"].as<bool>();
+    if (d["fs_haoff"].is<bool>())     c.failsafeHaOffline = d["fs_haoff"].as<bool>();
+    if (d["fs_to"].is<uint32_t>())    c.failsafeTimeoutS = wb_failsafe::clampTimeoutS(d["fs_to"].as<uint32_t>());
+    if (d["fs_amp"].is<uint32_t>())   c.failsafeAmps = (uint32_t)wb_failsafe::clampAmps((int)d["fs_amp"].as<uint32_t>());
     take(d["ha_prefix"],   c.haDiscoveryPrefix);
     take(d["ha_devid"],    c.haDeviceId);
     configMgr.save();
@@ -4838,6 +4885,7 @@ static void registerRoutes() {
     http.on("/api/ble-scan", handleBleScan);
     http.on("/api/wifi-scan", handleWifiScan);
     http.on("/api/status", handleApiStatus);
+    http.on("/api/heartbeat", HTTP_POST, handleApiHeartbeat);
     http.on("/api/ble/pause", handleBlePause);
     http.on("/api/charger", handleApiCharger);
     http.on("/api/command", handleApiCommand);

@@ -208,6 +208,12 @@ Both work; choose based on whether you want the gateway to be self-contained
   instead (installed from Settings → Marketplace, or HACS on Home Assistant
   2026.10 and older). That avoids duplicate entities; the gateway then clears
   its MQTT entities cleanly
+- **Heartbeat failsafe** (Config → Advanced, off by default): if your load
+  balancing runs in HA and HA stops sending a heartbeat (MQTT
+  `cmd/heartbeat` or `POST /api/heartbeat`), the gateway lowers the charger to
+  a safe current over BLE and caps every current write until the heartbeat
+  returns. Never starts or stops charging. See
+  [docs/HOME_ASSISTANT.md](docs/HOME_ASSISTANT.md#heartbeat-failsafe)
 - Pick **one** entity source: MQTT discovery **or** the integration. The
   HA **app** (called an add-on before HA 2026.2) is a dashboard panel only (no
   `homeassistant_api`), so it creates no entities and never duplicates

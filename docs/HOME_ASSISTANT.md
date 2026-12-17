@@ -183,6 +183,54 @@ action:
       option: 'Solar + Grid'
 ```
 
+## Heartbeat Failsafe
+
+For setups where an HA automation (or another controller) does the load
+balancing and sets the charging current: if HA stops, the last setpoint stays
+on the charger. With the failsafe on (`/config` → Heartbeat Failsafe, off by
+default), the gateway lowers the charger to the failsafe current (default 8 A)
+when no heartbeat arrives for the timeout (default 180 s), and holds it there
+until the next heartbeat. It only ever lowers the current; it never starts,
+stops or pauses charging. While it is active, every current write through the
+gateway is capped at the failsafe current, including the max current of a
+schedule saved while it is active (the charger stores the capped value, so
+save the schedule again afterwards). A charger that doesn't report its max
+current back (Copper SB) gets the failsafe current once per trip instead of
+every 30 s.
+
+Send the heartbeat at least three times per timeout, **not retained**: a
+retained heartbeat is replayed on every reconnect and would keep a dead
+controller looking alive. Over MQTT:
+
+```yaml
+automation:
+  - alias: "Wallbox gateway heartbeat"
+    triggers:
+      - trigger: time_pattern
+        minutes: "/1"
+      - trigger: homeassistant
+        event: start
+    actions:
+      - action: mqtt.publish
+        data:
+          topic: wallbox/<device_id>/cmd/heartbeat
+          payload: "1"
+          retain: false
+```
+
+Or over HTTP, from anything that can POST: `POST http://<gateway>/api/heartbeat`
+(same authentication as `/api/command`). The reply is the failsafe state.
+
+The state is in `/api/status` → `failsafe`, on the retained
+`wallbox/<device_id>/failsafe` topic, and in three entities created while it is
+enabled: **Failsafe Active**, **Failsafe Reason** (`boot_no_heartbeat`,
+`heartbeat_timeout`, `ha_offline`) and **Failsafe Heartbeat Age** (unavailable
+until the first heartbeat).
+
+**Trip on HA offline** (off by default) also trips as soon as HA announces it is
+shutting down (`homeassistant/status` = `offline`), which includes every clean
+HA restart.
+
 ## Cost Tracking (Time-of-Use Rates)
 
 **Why HA, not the gateway?** Tariff schedules in the Wallbox app are a **cloud-only feature** —
