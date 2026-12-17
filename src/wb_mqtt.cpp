@@ -78,7 +78,7 @@ static const char* kTzOptions[]   = {
 // Total number of discovery entities the state machine publishes.
 // Keep in sync with the cases in tickDiscovery(). Bumping this requires
 // adding a new case and renumbering nothing — cases are dense 0..N-1.
-static const size_t kDiscoveryCount = 77;  // +reboot_gateway (#89) +next_scheduled_charge +plug_reminder (#127) +last_burst_energy +charge_log_count (#141) +per-phase grid power L1/L2/L3 +meter total energy (EM340) +chip_temp (#162) -green_energy (v3.2.0: r_dat.gen is the override flag, not energy)
+static const size_t kDiscoveryCount = 79;  // +solar/grid charging power (#10 discussion) +reboot_gateway (#89) +next_scheduled_charge +plug_reminder (#127) +last_burst_energy +charge_log_count (#141) +per-phase grid power L1/L2/L3 +meter total energy (EM340) +chip_temp (#162) -green_energy (v3.2.0: r_dat.gen is the override flag, not energy)
 
 // ---------------------------------------------------------------------
 // 3.0 task #77: table-driven HA discovery.
@@ -1689,6 +1689,18 @@ const DiscoveryEntry kEntries[] = {
                nullptr, nullptr, nullptr, nullptr,
                TopicSlot::CMD_REBOOT_GATEWAY, 0,0,0, nullptr,
                nullptr, nullptr, nullptr, 0 },
+
+    // Live solar / grid split of the car's draw (discussion #10). The gateway
+    // adds r.solar_power / r.grid_power to the cached r_lse (wb_lse_split).
+    /* 77 */ { EntityKind::SENSOR, "solar_charging_power", "Solar Charging Power", "mdi:solar-power",
+               TopicSlot::LSE, "{{ value_json.r.solar_power | default(0) | round(2) }}",
+               "kW", "power", "measurement", nullptr,
+               TopicSlot::NONE, 0,0,0, nullptr, nullptr, nullptr, nullptr, 0 },
+
+    /* 78 */ { EntityKind::SENSOR, "grid_charging_power", "Grid Charging Power", "mdi:transmission-tower-import",
+               TopicSlot::LSE, "{{ value_json.r.grid_power | default(0) | round(2) }}",
+               "kW", "power", "measurement", nullptr,
+               TopicSlot::NONE, 0,0,0, nullptr, nullptr, nullptr, nullptr, 0 },
 };
 
 const size_t kEntryCount = sizeof(kEntries) / sizeof(kEntries[0]);
