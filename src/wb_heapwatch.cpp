@@ -3,6 +3,9 @@
 
 #include <Arduino.h>
 #include <esp_heap_caps.h>
+#ifdef WB_HEAP_TRACE
+#include <WiFi.h>
+#endif
 #include <string.h>
 
 #include "wb_health.h"
@@ -94,7 +97,29 @@ static void _heapFloorCheck() {
     ESP.restart();
 }
 
+#ifdef WB_HEAP_TRACE
+// Debug builds only (-D WB_HEAP_TRACE): one serial line every 2 s so a hang
+// shows whether the main loop is still running and what the heap looks like
+// (#102 WROOM hang on a /config reload).
+static void _trace() {
+    static uint32_t last = 0;
+    const uint32_t now = millis();
+    if ((uint32_t)(now - last) < 2000) return;
+    last = now;
+    Serial.printf("[HeapTrace] up=%us free=%u largest=%u min=%u dma_free=%u wifi=%d rssi=%d path=%s bapi=%s\n",
+                  (unsigned)(now / 1000), (unsigned)ESP.getFreeHeap(),
+                  (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_8BIT),
+                  (unsigned)ESP.getMinFreeHeap(),
+                  (unsigned)heap_caps_get_free_size(MALLOC_CAP_DMA),
+                  (int)WiFi.status(), (int)WiFi.RSSI(),
+                  wb_health::breadcrumbPath(), wb_health::breadcrumbBapi());
+}
+#endif
+
 void tick() {
+#ifdef WB_HEAP_TRACE
+    _trace();
+#endif
     _heapFloorCheck();
     uint32_t m = ESP.getMinFreeHeap();
     if (m >= _ev.low_min) return;

@@ -268,11 +268,28 @@ static void _sendHtmlParts(AsyncWebServerRequest* req,
     parts->part[1] = std::move(body);
     parts->part[2] = std::move(foot);
     auto guard = std::shared_ptr<void>(reinterpret_cast<void*>(1),
-                                       [](void*){ if (_htmlInFlight > 0) _htmlInFlight--; });
+                                       [](void*){
+                                           if (_htmlInFlight > 0) _htmlInFlight--;
+#ifdef WB_HEAP_TRACE
+                                           Serial.printf("[HtmlTrace] released, inflight=%d free=%u\n",
+                                                         _htmlInFlight, (unsigned)ESP.getFreeHeap());
+#endif
+                                       });
     const size_t len = parts->total();
+#ifdef WB_HEAP_TRACE
+    Serial.printf("[HtmlTrace] %s start parts=%u/%u/%u inflight=%d free=%u largest=%u\n",
+                  req->url().c_str(), (unsigned)parts->part[0].length(),
+                  (unsigned)parts->part[1].length(), (unsigned)parts->part[2].length(),
+                  _htmlInFlight, (unsigned)ESP.getFreeHeap(),
+                  (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_8BIT));
+#endif
     AsyncWebServerResponse* res = req->beginResponse("text/html", len,
         [parts, guard, req](uint8_t* buf, size_t maxLen, size_t index) -> size_t {
             _armStallTimeout(req);
+#ifdef WB_HEAP_TRACE
+            Serial.printf("[HtmlTrace] fill index=%u max=%u free=%u\n",
+                          (unsigned)index, (unsigned)maxLen, (unsigned)ESP.getFreeHeap());
+#endif
             size_t written = 0;
             size_t base = 0;  // offset of part[i] within the whole page
             for (int i = 0; i < 3 && written < maxLen; i++) {
