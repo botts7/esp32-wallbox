@@ -6,6 +6,19 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Fixed (heap fragmentation from the BLE response parser on classic ESP32)
+- **The response parser reuses one 4 KB buffer** instead of reserving a fresh
+  4 KB block for every BAPI command and handing it out with each reply. On a
+  classic ESP32-WROOM the per-command `malloc(4112)` fragmented internal heap
+  until the largest free block stayed just under 4 KB: thousands of failed
+  allocations a day, then the buffer grew byte by byte on the BLE task.
+  Replies are now right-sized copies (a few hundred bytes). A reply bigger
+  than 4 KB (`r_log`), or one whose copy can't be allocated (Arduino `String`
+  returns an empty string on a failed copy), is moved out with its buffer
+  instead, so it is never lost and never needs a second block; a buffer that
+  grew past 4 KB without a reply (a desync) is released. The policy is in
+  `include/wb_reply_buf.h` with a host test (`test/host/test_reply_buf.cpp`).
+
 ### Fixed (gateway stays offline after a WiFi drop until power-cycled, #95)
 - **The WiFi watchdog now runs while the gateway is disconnected.** The main
   loop returned early when WiFi was down, before reaching the watchdog, so the

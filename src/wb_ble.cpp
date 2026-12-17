@@ -1195,8 +1195,9 @@ void WallboxBLE::_notifyCb(NimBLERemoteCharacteristic* chr, uint8_t* data, size_
     if (pm && xSemaphoreTake(pm, pdMS_TO_TICKS(100)) != pdTRUE) return;
     bool complete = _instance->_parser.feed(data, len);
     if (complete) {
-        // Move-out: ownership of the parser's accumulated buffer
-        // transfers to _lastResponse instead of being copied.
+        // Usually a right-sized copy, so the parser keeps its reserved block;
+        // the buffer moves out instead when the copy can't be allocated or
+        // the reply is bigger than the block (wb_reply_buf.h).
         _instance->_lastResponse = _instance->_parser.takeBuffer();
         _instance->_responseReady = true;
         _instance->_seenBapiThisConnection = true;
