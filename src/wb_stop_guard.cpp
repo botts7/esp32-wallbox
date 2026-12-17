@@ -35,6 +35,15 @@ bool sessionStarted(const String& rdatReply) {
     return cp >= kDeliveringKw;
 }
 
+bool stillPaused(const String& rdatReply) {
+    if (rdatReply.isEmpty()) return false;
+    JsonDocument d;
+    if (deserializeJson(d, rdatReply) != DeserializationError::Ok) return false;
+    JsonVariantConst r = d["r"];
+    if (!r.is<JsonObjectConst>()) return false;
+    return (r["st"] | -1) == 4;
+}
+
 Verdict decide(Kind kind, bool recentSameKind, const String& fresh, bool legacyPulsar) {
     if (kind == Kind::None) return Verdict::Send;
     if (recentSameKind) return Verdict::Skip;
