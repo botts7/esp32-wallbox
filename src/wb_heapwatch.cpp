@@ -3,6 +3,9 @@
 
 #include <Arduino.h>
 #include <esp_heap_caps.h>
+#ifdef WB_HEAP_TRACE
+#include <WiFi.h>
+#endif
 #include <string.h>
 
 #include "wb_health.h"
@@ -74,7 +77,50 @@ void begin() {
     heap_caps_register_failed_alloc_callback(_onAllocFailed);
 }
 
+// Low-memory recovery (#102). A wedged web response on a classic ESP32 pinned
+// ~23 KB and starved WiFi/lwIP: no task blocked, so no watchdog fired, and the
+// gateway stayed off the network until power-cycled. If free heap stays below
+// the floor this long, reboot instead (the main loop keeps running then).
+static const uint32_t kHeapFloorBytes = 10 * 1024;
+static const uint32_t kHeapFloorMs    = 30 * 1000;
+static uint32_t       _lowSinceMs     = 0;
+
+static void _heapFloorCheck() {
+    const uint32_t now  = millis();
+    const uint32_t free = ESP.getFreeHeap();
+    if (free >= kHeapFloorBytes) { _lowSinceMs = 0; return; }
+    if (_lowSinceMs == 0) { _lowSinceMs = now ? now : 1; return; }
+    if ((uint32_t)(now - _lowSinceMs) < kHeapFloorMs) return;
+    Serial.printf("[Heap] free heap %u B under %u B for %u s, rebooting to recover\n",
+                  (unsigned)free, (unsigned)kHeapFloorBytes, (unsigned)(kHeapFloorMs / 1000));
+    delay(50);
+    ESP.restart();
+}
+
+#ifdef WB_HEAP_TRACE
+// Debug builds only (-D WB_HEAP_TRACE): one serial line every 2 s so a hang
+// shows whether the main loop is still running and what the heap looks like
+// (#102 WROOM hang on a /config reload).
+static void _trace() {
+    static uint32_t last = 0;
+    const uint32_t now = millis();
+    if ((uint32_t)(now - last) < 2000) return;
+    last = now;
+    Serial.printf("[HeapTrace] up=%us free=%u largest=%u min=%u dma_free=%u wifi=%d rssi=%d path=%s bapi=%s\n",
+                  (unsigned)(now / 1000), (unsigned)ESP.getFreeHeap(),
+                  (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_8BIT),
+                  (unsigned)ESP.getMinFreeHeap(),
+                  (unsigned)heap_caps_get_free_size(MALLOC_CAP_DMA),
+                  (int)WiFi.status(), (int)WiFi.RSSI(),
+                  wb_health::breadcrumbPath(), wb_health::breadcrumbBapi());
+}
+#endif
+
 void tick() {
+#ifdef WB_HEAP_TRACE
+    _trace();
+#endif
+    _heapFloorCheck();
     uint32_t m = ESP.getMinFreeHeap();
     if (m >= _ev.low_min) return;
     // getMinFreeHeap() is the allocator's own watermark, so the dip itself may

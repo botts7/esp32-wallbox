@@ -72,11 +72,13 @@ String wb_buildDiagRuntimeJson();
 String wb_buildBootHistoryJson();
 // HTML-page builders extracted from the sync handlers in wb_web.cpp.
 String wb_buildDashboardPage();
-String wb_buildConfigPage();
+String wb_buildConfigBody();   // /config without head/foot (#102)
 String wb_buildSetupPage();
 String wb_buildInfoPage();
 String wb_buildSessionsPage();
-String wb_buildOtaPage();
+String wb_buildOtaBody();      // /ota without head/foot (#102)
+String wb_htmlHead(const char* title);
+String wb_htmlFoot(const char* activePath);
 String wb_buildLogsPage();
 String wb_buildSettingsPage();
 // Form-POST helpers (3.0 task #78 step E):
@@ -184,14 +186,16 @@ static bool _checkHeapHeadroom(AsyncWebServerRequest* req, size_t need) {
     // both where to come back to and what threshold to wait for.
     // 303 keeps the URL semantically idempotent and prevents browsers
     // re-submitting any form data the user was working with.
-    String target = req->url() + "?need=" + String((uint32_t)need);
-    AsyncWebServerResponse* res = req->beginResponse_P(503, "text/html",
-        (const uint8_t*)HEAP_BUSY_HTML, strlen_P(HEAP_BUSY_HTML));
+    // The busy page waits for THIS page's need, not a fixed 40 KB: a classic
+    // ESP32 rarely has a 40 KB block, so users sat on "Gateway busy" forever
+    // (#102). The copy is ~1.6 KB, well under the block that just failed.
+    String busy = FPSTR(HEAP_BUSY_HTML);
+    busy.replace("var need=40000;", "var need=" + String((uint32_t)need) + ";");
+    AsyncWebServerResponse* res = busy.length()
+        ? req->beginResponse(503, "text/html", busy)
+        : req->beginResponse_P(503, "text/html",
+              (const uint8_t*)HEAP_BUSY_HTML, strlen_P(HEAP_BUSY_HTML));
     res->addHeader("Retry-After", "3");
-    // The busy page reads need= from query; the path it polls back
-    // to is location.pathname which loses the query, so the loop
-    // converges: 503 -> busy page -> heap recovers -> reload original.
-    (void)target;
     req->send(res);
     return false;
 }
@@ -215,6 +219,98 @@ static bool _checkHeapHeadroom(AsyncWebServerRequest* req, size_t need) {
 static int _htmlInFlight = 0;
 static const int _HTML_MAX_INFLIGHT = 3;
 
+// --- Stalled-send reclaim (#102) ---
+//
+// ESPAsyncWebServer 3.12.1 AsyncAbstractResponse::write_send_buffs() gates
+// every send past the first TCP window (5760 B) on an "in-flight credit". A
+// pass that moves no data (the 2872 B send buffer can't be allocated, or
+// tcp_write() returns ERR_MEM) still spends a credit. If that pass ran on the
+// ACK of the last in-flight segment, nothing is in flight any more, so no ACK
+// ever returns the credit, and polls never do. The response then sits forever,
+// holding its whole page String (and an _htmlInFlight slot): the AsyncTCP ack
+// timeout only covers unacked data, and AsyncWebServerRequest::_send() forces
+// the rx timeout to 0. On a WROOM (~58 KB free) a held 24 KB page starves
+// WiFi/lwIP buffers, so the box drops off the network without any task
+// spinning or blocking, and the TWDT never fires.
+//
+// Re-arm the rx timeout from inside the filler, which first runs after
+// _send() zeroed it. AsyncClient refreshes the rx timestamp on every ACK as
+// well as on data, so this is an idle timeout: a transfer that is making
+// progress is never cut, a wedged one is closed and its memory freed. Raw req
+// is safe here: the request owns the response, which owns this filler.
+static const uint32_t _SEND_STALL_TIMEOUT_S = 15;
+
+static inline void _armStallTimeout(AsyncWebServerRequest* req) {
+    AsyncClient* c = req ? req->client() : nullptr;
+    if (c) c->setRxTimeout(_SEND_STALL_TIMEOUT_S);
+}
+
+// Multi-part HTML send (#102). Same pull-based shared_ptr filler as
+// _sendHtmlPage, but the page lives in several Strings (head / body / foot)
+// so no single large contiguous block is ever needed. The filler copies
+// across part boundaries.
+struct _HtmlParts {
+    String part[3];
+    size_t total() const { return part[0].length() + part[1].length() + part[2].length(); }
+};
+
+static void _sendHtmlParts(AsyncWebServerRequest* req,
+                           String&& head, String&& body, String&& foot) {
+    if (_htmlInFlight >= _HTML_MAX_INFLIGHT) {
+        AsyncWebServerResponse* busy = req->beginResponse(503, "text/plain", "busy, retry");
+        busy->addHeader("Retry-After", "2");
+        req->send(busy);
+        return;
+    }
+    _htmlInFlight++;
+    auto parts = std::make_shared<_HtmlParts>();
+    parts->part[0] = std::move(head);
+    parts->part[1] = std::move(body);
+    parts->part[2] = std::move(foot);
+    auto guard = std::shared_ptr<void>(reinterpret_cast<void*>(1),
+                                       [](void*){
+                                           if (_htmlInFlight > 0) _htmlInFlight--;
+#ifdef WB_HEAP_TRACE
+                                           Serial.printf("[HtmlTrace] released, inflight=%d free=%u\n",
+                                                         _htmlInFlight, (unsigned)ESP.getFreeHeap());
+#endif
+                                       });
+    const size_t len = parts->total();
+#ifdef WB_HEAP_TRACE
+    Serial.printf("[HtmlTrace] %s start parts=%u/%u/%u inflight=%d free=%u largest=%u\n",
+                  req->url().c_str(), (unsigned)parts->part[0].length(),
+                  (unsigned)parts->part[1].length(), (unsigned)parts->part[2].length(),
+                  _htmlInFlight, (unsigned)ESP.getFreeHeap(),
+                  (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_8BIT));
+#endif
+    AsyncWebServerResponse* res = req->beginResponse("text/html", len,
+        [parts, guard, req](uint8_t* buf, size_t maxLen, size_t index) -> size_t {
+            _armStallTimeout(req);
+#ifdef WB_HEAP_TRACE
+            Serial.printf("[HtmlTrace] fill index=%u max=%u free=%u\n",
+                          (unsigned)index, (unsigned)maxLen, (unsigned)ESP.getFreeHeap());
+#endif
+            size_t written = 0;
+            size_t base = 0;  // offset of part[i] within the whole page
+            for (int i = 0; i < 3 && written < maxLen; i++) {
+                const String& p = parts->part[i];
+                const size_t plen = p.length();
+                const size_t pos = index + written;  // next byte wanted
+                if (pos < base + plen) {
+                    size_t off = pos - base;
+                    size_t n = plen - off;
+                    if (n > maxLen - written) n = maxLen - written;
+                    memcpy(buf + written, p.c_str() + off, n);
+                    written += n;
+                }
+                base += plen;
+            }
+            return written;
+        });
+    res->addHeader("Cache-Control", "no-store");
+    req->send(res);
+}
+
 static void _sendHtmlPage(AsyncWebServerRequest* req, String&& html) {
     // Bound concurrent big-page responses. Each shell is ~13 KB held in a
     // shared_ptr until the async send finishes, so a per-request heap check is
@@ -236,7 +332,8 @@ static void _sendHtmlPage(AsyncWebServerRequest* req, String&& html) {
                                        [](void*){ if (_htmlInFlight > 0) _htmlInFlight--; });
     const size_t len = body->length();
     AsyncWebServerResponse* res = req->beginResponse("text/html", len,
-        [body, guard](uint8_t* buf, size_t maxLen, size_t index) -> size_t {
+        [body, guard, req](uint8_t* buf, size_t maxLen, size_t index) -> size_t {
+            _armStallTimeout(req);  // #102: reclaim a wedged send
             size_t remaining = body->length() - index;
             size_t n = remaining < maxLen ? remaining : maxLen;
             if (n) memcpy(buf, body->c_str() + index, n);
@@ -269,7 +366,8 @@ static void _sendJson(AsyncWebServerRequest* req, String&& json) {
     auto body = std::make_shared<String>(std::move(json));
     const size_t len = body->length();
     AsyncWebServerResponse* res = req->beginResponse("application/json", len,
-        [body](uint8_t* buf, size_t maxLen, size_t index) -> size_t {
+        [body, req](uint8_t* buf, size_t maxLen, size_t index) -> size_t {
+            _armStallTimeout(req);  // #102: reclaim a wedged send
             size_t remaining = body->length() - index;
             size_t n = remaining < maxLen ? remaining : maxLen;
             if (n) memcpy(buf, body->c_str() + index, n);
@@ -844,9 +942,14 @@ static void _registerHtmlPages() {
     // GET /config — config UI. No auth gate on the page itself
     // (matches sync behavior — the config page is the entry point
     // for setting up auth in the first place).
+    // #102: sent as head / body / foot Strings. The largest single block is
+    // now the ~16 KB body reserve (was a 24 KB page reserve, plus a ~10 KB head
+    // copy alive at the same time, plus a realloc once the page outgrew 24 KB).
     _async.on("/config", HTTP_GET, [](AsyncWebServerRequest* req) {
-        if (!_checkHeapHeadroom(req, 24000)) return;
-        _sendHtmlPage(req, wb_buildConfigPage());
+        if (!_checkHeapHeadroom(req, 18000)) return;
+        String body = wb_buildConfigBody();
+        _sendHtmlParts(req, wb_htmlHead("Config"), std::move(body),
+                       wb_htmlFoot("/config"));
     });
 
     // GET /setup — first-time onboarding wizard. Same page builder as
@@ -906,8 +1009,10 @@ static void _registerHtmlPages() {
     // GET /ota — firmware update page. Auth required.
     _async.on("/ota", HTTP_GET, [](AsyncWebServerRequest* req) {
         if (!_checkAuth(req)) return;
-        if (!_checkHeapHeadroom(req, 20000)) return;
-        _sendHtmlPage(req, wb_buildOtaPage());
+        // #102: head / body / foot parts, largest block is the ~10 KB head.
+        if (!_checkHeapHeadroom(req, 14000)) return;
+        _sendHtmlParts(req, wb_htmlHead("Firmware Update"), wb_buildOtaBody(),
+                       wb_htmlFoot("/info"));
     });
 
     // GET /logs — auto-refreshing log viewer. Auth required.
