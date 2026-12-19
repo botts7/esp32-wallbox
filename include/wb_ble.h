@@ -9,6 +9,7 @@
 #include <memory>  // shared_ptr for BAPI response drain (task #104 phase 3)
 #include "bapi.h"
 #include "wb_car_state.h"
+#include "wb_reply_lag.h"
 
 // Wallbox BLE connection manager.
 // Handles connect/reconnect, BAPI framing, PIN auth, notifications.
@@ -270,6 +271,12 @@ public:
     // in-RAM log ring has wrapped (and it survives, since it's a live read).
     uint32_t bleMaxWriteMs() const { return _maxWriteMs; }
     uint32_t bleMaxRoundTripMs() const { return _maxRoundTripMs; }
+    // #109: how many requests late the charger's replies are (0 = in step),
+    // and how many readings were served from a late reply.
+    int replyLag() const { return _replyLagOffset; }
+    uint32_t replyStaleTotal() const { return _replyStaleTotal; }
+    uint32_t replyLateUsed() const { return _replyLateUsed; }
+    uint32_t replyLagEpisodes() const { return _replyLagEpisodes; }
     int rssi() const;
     int scanRSSI() const { return _scanRSSI; }
     uint32_t lastActivityAge() const { return millis() - _lastActivityTime; }
@@ -498,6 +505,17 @@ private:
     volatile uint32_t _lastWriteMs = 0;      // last ATT-write duration
     volatile uint32_t _maxWriteMs = 0;       // worst ATT-write duration
     volatile uint32_t _maxRoundTripMs = 0;   // worst write+response round-trip
+    // #109 charger reply lag. Touched only inside _sendCommandDirect (under
+    // _cmdMutex); the volatile copies are what /api/status and /diag read.
+    wb_reply_lag::LagTracker _lag;
+    wb_reply_lag::SentRing _sentRing;
+    wb_reply_lag::LateStore<String> _lateStore;
+    volatile int _replyLagOffset = 0;
+    volatile uint32_t _replyStaleTotal = 0, _replyLateUsed = 0, _replyLagEpisodes = 0;
+    uint32_t _lagLogAt = 0;
+    void _keepLate(int gotId, String& json);
+    void _resetReplyLag();
+    void _syncLagStats(bool wasActive);
     // Poll timers (BLE-task local)
     uint32_t _lastStatusPoll = 0, _lastRealtimePoll = 0, _lastNotifPoll = 0;
     uint32_t _lastLsePoll = 0;   // #168 experiment: throttle the large r_lse read

@@ -431,6 +431,9 @@ void WallboxBLE::_connect() {
 
     _lastConnectAttempt = millis();
     _state = State::CONNECTING;
+    // #109: every connection starts with full waits (the PIN check must never
+    // get the short lag-mode wait), and a lag is detected afresh.
+    _resetReplyLag();
 
     String addrLower = _addr;
     addrLower.toLowerCase();
@@ -1081,6 +1084,7 @@ void WallboxBLE::_disconnect() {
     _seenBapiThisConnection = false;  // re-enable raw-RX logging for next connect
     _lastTimeSyncMs = 0;   // force a Wtime push on the next reconnect
     _badStatusPolls = 0;   // fresh connection starts with a clean poll streak
+    _resetReplyLag();      // #109: a new connection starts in step, full waits
 }
 
 void WallboxBLE::_enterConfigMismatch(const char* what) {
@@ -1414,6 +1418,11 @@ String WallboxBLE::_sendCommandDirect(const char* met, const char* par, uint32_t
     _lastActivityTime = millis();
 
     int id = _nextId++;
+    // #109: remember what this id asked for, so a late reply can be matched
+    // to its request; a write makes earlier read replies stale.
+    const uint32_t parH = wb_reply_lag::parHash(par);
+    _sentRing.add(id, met, parH);
+    if (!wb_reply_lag::isReadMethod(met)) _lateStore.wrote(id);
     String cmd = bapi::buildCmd(met, par, id);
     String framed = bapi::frame(cmd);
 
@@ -1421,9 +1430,26 @@ String WallboxBLE::_sendCommandDirect(const char* met, const char* par, uint32_t
     // command could still be feeding the parser on the host task; resetting it
     // concurrently would corrupt the buffer.
     if (_parserMutex) xSemaphoreTake(_parserMutex, portMAX_DELAY);
+    // #109: a complete reply that came in AFTER the previous wait gave up and
+    // before this write means the charger is slow, not stuck (a stuck one only
+    // lets a reply out when a request goes in). Keep it, and leave lag mode.
+    String between;
+    if (_responseReady) between = std::move(_lastResponse);
     _parser.reset();
     _responseReady = false;
     if (_parserMutex) xSemaphoreGive(_parserMutex);
+    if (between.length()) {
+        JsonDocument bDoc;
+        int bId = -1;
+        if (deserializeJson(bDoc, between) == DeserializationError::Ok && bDoc["id"].is<int>())
+            bId = bDoc["id"].as<int>();
+        if (bId >= 0) {
+            const bool was = _lag.active();
+            _lag.onBetween();
+            _keepLate(bId, between);
+            _syncLagStats(was);
+        }
+    }
 
     Log.printf("[BLE] TX %s\n", met);
 
@@ -1505,8 +1531,16 @@ String WallboxBLE::_sendCommandDirect(const char* met, const char* par, uint32_t
     uint32_t start = millis();
     String resp;
     bool matched = false;
-    while ((millis() - start) < timeoutMs) {
-        while (!_responseReady && (millis() - start) < timeoutMs) {
+    // #109: when the charger's replies run K requests late, our own reply won't
+    // come until K more requests go in, so don't sit out the full timeout (that
+    // is what filled the request queue). Wait briefly, then use a late reply.
+    const bool lagWasActive = _lag.active();
+    const uint32_t waitMs = lagWasActive
+        ? (timeoutMs < wb_reply_lag::kLagWaitMs ? timeoutMs : wb_reply_lag::kLagWaitMs)
+        : timeoutMs;
+    bool anyReply = false;
+    while ((millis() - start) < waitMs) {
+        while (!_responseReady && (millis() - start) < waitMs) {
             delay(1);
             if (_yieldCb) _yieldCb();  // let web server + OTA run
         }
@@ -1520,6 +1554,7 @@ String WallboxBLE::_sendCommandDirect(const char* met, const char* par, uint32_t
         resp = std::move(_lastResponse);
         _responseReady = false;
         if (_parserMutex) xSemaphoreGive(_parserMutex);
+        anyReply = true;
 
         int gotId = -1;
         {
@@ -1531,16 +1566,43 @@ String WallboxBLE::_sendCommandDirect(const char* met, const char* par, uint32_t
         }
         if (wb_poll_guard::isReplyIdMatch(id, gotId)) {
             matched = true;
+            if (gotId >= 0) _lag.onMatch();
+            // A fresh reply beats any kept late one, and anything older.
+            if (wb_reply_lag::isReadMethod(met)) _lateStore.fresh(met, parH, id);
             break;
         }
-        Log.printf("[BLE] Discarding stale reply for %s (%u bytes, got id=%d, want %d)\n",
-                   met, (unsigned)resp.length(), gotId, id);
+        _lag.onStale(id, gotId);
+        if (!_lag.active())   // in lag mode every reply is late: logged as a summary
+            Log.printf("[BLE] Discarding stale reply for %s (%u bytes, got id=%d, want %d)\n",
+                       met, (unsigned)resp.length(), gotId, id);
+        _keepLate(gotId, resp);   // a read's late reply serves its next request
         resp = String();
+        // One reply comes out per request written: ours won't follow now.
+        if (_lag.active()) break;
     }
 
+    // A lag-mode wait with no reply at all: a stuck charger always lets one
+    // out per request, so this one may have recovered (falls back to full waits).
+    if (!anyReply && lagWasActive) _lag.onSilent();
+
+    // A late reply to an earlier request for the same read stands in (#109).
+    bool lateUsed = false;
+    if (!matched && wb_reply_lag::isReadMethod(met)
+            && _lateStore.take(met, parH, resp, millis())) {
+        matched = true;
+        lateUsed = true;
+        _replyLateUsed = _replyLateUsed + 1;
+    }
+    _syncLagStats(lagWasActive);
+
     _lastDirectReplied = matched;
+    if (lateUsed) {
+        if (_cmdMutex) xSemaphoreGive(_cmdMutex);
+        return resp;
+    }
     if (!matched) {
-        Log.printf("[BLE] Timeout %s (%dms)\n", met, (int)(millis() - start));
+        if (!_lag.active())   // lag mode: summarised by _syncLagStats
+            Log.printf("[BLE] Timeout %s (%dms)\n", met, (int)(millis() - start));
         // Check if connection died during wait
         if (_client && !_client->isConnected()) {
             Log.println("[BLE] Connection lost during command");
@@ -1559,6 +1621,52 @@ String WallboxBLE::_sendCommandDirect(const char* met, const char* par, uint32_t
         Log.printf("[BLE] SLOW round-trip %s: %ums\n", met, (unsigned)rtMs);
     if (_cmdMutex) xSemaphoreGive(_cmdMutex);
     return resp;  // RVO + move = zero additional copies on the return
+}
+
+// #109 late replies. These run inside _sendCommandDirect, under _cmdMutex
+// (or on the BLE task at connect/disconnect, under it too).
+
+// Keep a late reply if it answers a recent READ request, so the next call of
+// that read (same method and parameter) can use it. Late replies to writes,
+// or to ids we don't know (a previous session's leftovers), are dropped.
+void WallboxBLE::_keepLate(int gotId, String& json) {
+    if (gotId < 0 || json.length() == 0) return;
+    uint32_t ph = 0;
+    const char* m = _sentRing.methodFor(gotId, &ph);
+    if (!m || !wb_reply_lag::isReadMethod(m)) return;
+    _lateStore.keep(m, ph, gotId, std::move(json), millis());
+}
+
+// Back to a clean slate: full waits, nothing kept, lag detected afresh.
+void WallboxBLE::_resetReplyLag() {
+    const bool locked = _cmdMutex && xSemaphoreTake(_cmdMutex, pdMS_TO_TICKS(1000)) == pdTRUE;
+    const bool was = _lag.active();
+    _lag.reset();
+    _sentRing.clear();
+    _lateStore.clear();
+    _syncLagStats(was);
+    if (locked) xSemaphoreGive(_cmdMutex);
+}
+
+// Publish the lag numbers for /api/status and /diag, and log the start, the
+// end and (while it lasts) a summary once a minute instead of every request.
+void WallboxBLE::_syncLagStats(bool wasActive) {
+    _replyLagOffset = _lag.offset();
+    _replyStaleTotal = _lag.staleTotal();
+    _replyLagEpisodes = _lag.episodes();
+    const bool now = _lag.active();
+    if (now && !wasActive) {
+        Log.printf("[BLE] Charger replies are running %d requests late (#109); "
+                   "readings now come from the late replies. A charger power cycle clears it.\n",
+                   _lag.offset());
+        _lagLogAt = millis();
+    } else if (!now && wasActive) {
+        Log.println("[BLE] Charger replies are back in step");
+    } else if (now && millis() - _lagLogAt >= 60000) {
+        Log.printf("[BLE] Charger replies still %d late (%u stale, %u late readings used)\n",
+                   _lag.offset(), (unsigned)_replyStaleTotal, (unsigned)_replyLateUsed);
+        _lagLogAt = millis();
+    }
 }
 
 // 2.7.0 step 4 — public sendCommand is now a thin wrapper around
