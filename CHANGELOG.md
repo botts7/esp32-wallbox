@@ -31,6 +31,12 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   its own again.
 - **Low-memory recovery:** if free memory stays under 10 KB for 30 seconds, the
   gateway reboots instead of staying unreachable.
+- **Fragmented memory is caught too.** A classic ESP32 could hang with plenty
+  of free memory but no free block over about 2 KB, so a page could not start
+  sending, while the free-memory check never tripped. Pages are now checked
+  again after they're built: if there isn't room left to start sending one,
+  it's freed and "Gateway busy" is shown instead. And if the largest free block
+  stays under 4 KB for 30 seconds, the gateway reboots.
 - Thanks @joyride1176 for the report and the measurements.
 
 ### Added (heartbeat failsafe)

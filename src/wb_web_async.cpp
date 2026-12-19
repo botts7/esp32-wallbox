@@ -238,6 +238,9 @@ static const int _HTML_MAX_INFLIGHT = 3;
 // well as on data, so this is an idle timeout: a transfer that is making
 // progress is never cut, a wedged one is closed and its memory freed. Raw req
 // is safe here: the request owns the response, which owns this filler.
+// Limit: if the library can't allocate its send buffer the filler never runs,
+// so this is never armed. _canStartSend() below keeps a response from starting
+// in that state, and wb_heapwatch reboots if the heap stays that fragmented.
 static const uint32_t _SEND_STALL_TIMEOUT_S = 15;
 
 static inline void _armStallTimeout(AsyncWebServerRequest* req) {
@@ -254,8 +257,33 @@ struct _HtmlParts {
     size_t total() const { return part[0].length() + part[1].length() + part[2].length(); }
 };
 
+// Can a response that was just built actually start? (#102 trace) The library
+// sends the body through a CONFIG_LWIP_TCP_MSS*2 (~2.9 KB) buffer it allocates
+// with nothrow. With no block that big the body never starts: our filler is
+// never called, so the stall timeout above is never armed, and the response
+// sits holding its page. The page-level headroom check ran BEFORE the page was
+// built; building it can fragment the heap (seen: largest 19 KB before, 1972 B
+// after). So check again once it is built, and if the send buffer won't fit,
+// free the page and send the small "Gateway busy" page instead (that one goes
+// out without the send buffer).
+static const size_t _SEND_START_NEED = (size_t)CONFIG_LWIP_TCP_MSS * 2 + 1536;
+
+static bool _canStartSend(AsyncWebServerRequest* req, String* parts[], int n) {
+    if (heap_caps_get_largest_free_block(MALLOC_CAP_8BIT) >= _SEND_START_NEED) return true;
+    size_t built = 0;
+    for (int i = 0; i < n; i++) { built += parts[i]->length(); *parts[i] = String(); }
+    Log.printf("[Web] page built (%u B) but no %u B block left to send it: busy %s\n",
+               (unsigned)built, (unsigned)_SEND_START_NEED, req->url().c_str());
+    _checkHeapHeadroom(req, _SEND_START_NEED);
+    return false;
+}
+
 static void _sendHtmlParts(AsyncWebServerRequest* req,
                            String&& head, String&& body, String&& foot) {
+    {
+        String* p[3] = { &head, &body, &foot };
+        if (!_canStartSend(req, p, 3)) return;
+    }
     if (_htmlInFlight >= _HTML_MAX_INFLIGHT) {
         AsyncWebServerResponse* busy = req->beginResponse(503, "text/plain", "busy, retry");
         busy->addHeader("Retry-After", "2");
@@ -320,6 +348,10 @@ static void _sendHtmlPage(AsyncWebServerRequest* req, String&& html) {
     // 3 x ~13 KB is a safe peak. All on the single AsyncTCP task, so a plain int
     // needs no atomics. Released when the captured guard (hence the response) is
     // destroyed — covers normal completion and a mid-send disconnect alike.
+    {
+        String* p[1] = { &html };
+        if (!_canStartSend(req, p, 1)) return;
+    }
     if (_htmlInFlight >= _HTML_MAX_INFLIGHT) {
         AsyncWebServerResponse* busy = req->beginResponse(503, "text/plain", "busy, retry");
         busy->addHeader("Retry-After", "2");

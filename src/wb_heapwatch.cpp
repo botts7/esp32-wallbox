@@ -85,14 +85,34 @@ static const uint32_t kHeapFloorBytes = 10 * 1024;
 static const uint32_t kHeapFloorMs    = 30 * 1000;
 static uint32_t       _lowSinceMs     = 0;
 
+// Fragmentation (#102 trace): a classic ESP32 wedged with ~26 KB free but no
+// block over 1972 B, so web responses (which need a ~2.9 KB send buffer) and
+// lwIP could not move, while the total-free check above never tripped. If the
+// largest free block stays below this as long, reboot as well.
+static const uint32_t kLargestFloorBytes = 4 * 1024;
+static uint32_t       _fragSinceMs       = 0;
+
 static void _heapFloorCheck() {
-    const uint32_t now  = millis();
-    const uint32_t free = ESP.getFreeHeap();
-    if (free >= kHeapFloorBytes) { _lowSinceMs = 0; return; }
-    if (_lowSinceMs == 0) { _lowSinceMs = now ? now : 1; return; }
-    if ((uint32_t)(now - _lowSinceMs) < kHeapFloorMs) return;
-    Serial.printf("[Heap] free heap %u B under %u B for %u s, rebooting to recover\n",
-                  (unsigned)free, (unsigned)kHeapFloorBytes, (unsigned)(kHeapFloorMs / 1000));
+    const uint32_t now     = millis();
+    const uint32_t free    = ESP.getFreeHeap();
+    const uint32_t largest = (uint32_t)heap_caps_get_largest_free_block(MALLOC_CAP_8BIT);
+    const bool lowFree = free < kHeapFloorBytes;
+    const bool lowFrag = largest < kLargestFloorBytes;
+    if (!lowFree) _lowSinceMs = 0;
+    if (!lowFrag) _fragSinceMs = 0;
+    if (!lowFree && !lowFrag) return;
+    if (lowFree && _lowSinceMs == 0) _lowSinceMs = now ? now : 1;
+    if (lowFrag && _fragSinceMs == 0) _fragSinceMs = now ? now : 1;
+    const bool freeDue = lowFree && (uint32_t)(now - _lowSinceMs) >= kHeapFloorMs;
+    const bool fragDue = lowFrag && (uint32_t)(now - _fragSinceMs) >= kHeapFloorMs;
+    if (!freeDue && !fragDue) return;
+    if (freeDue)
+        Serial.printf("[Heap] free heap %u B under %u B for %u s, rebooting to recover\n",
+                      (unsigned)free, (unsigned)kHeapFloorBytes, (unsigned)(kHeapFloorMs / 1000));
+    else
+        Serial.printf("[Heap] largest free block %u B under %u B for %u s (free %u B, fragmented), rebooting to recover\n",
+                      (unsigned)largest, (unsigned)kLargestFloorBytes,
+                      (unsigned)(kHeapFloorMs / 1000), (unsigned)free);
     delay(50);
     ESP.restart();
 }
