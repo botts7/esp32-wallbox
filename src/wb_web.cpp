@@ -842,6 +842,8 @@ String wb_buildStatusJson() {
     json += ",\"scan_rssi\":" + String(wallboxBLE.scanRSSI());
     json += ",\"tx\":" + String(wallboxBLE.txCount());
     json += ",\"rx\":" + String(wallboxBLE.rxCount());
+    // #109: 0 = replies in step; K = the charger's replies run K requests late.
+    json += ",\"ble_reply_lag\":" + String(wallboxBLE.replyLag());
     json += ",\"uptime\":" + String(millis() / 1000);
     json += ",\"heap\":" + String(ESP.getFreeHeap());
     json += ",\"dev_mfg\":\"" + wb_jsonEsc(wallboxBLE.deviceManufacturer()) + "\"";
@@ -1009,6 +1011,12 @@ String wb_buildDiagRuntimeJson() {
     // suspected of starving the core-0 idle task.
     body += ",\"ble_write_max_ms\":" + String(wallboxBLE.bleMaxWriteMs());
     body += ",\"ble_rt_max_ms\":" + String(wallboxBLE.bleMaxRoundTripMs());
+    // #109 charger reply lag: current offset, stale replies seen, readings
+    // served from a late reply, and how many times the lag has started.
+    body += ",\"ble_reply_lag\":" + String(wallboxBLE.replyLag());
+    body += ",\"ble_stale_replies\":" + String(wallboxBLE.replyStaleTotal());
+    body += ",\"ble_late_used\":" + String(wallboxBLE.replyLateUsed());
+    body += ",\"ble_lag_episodes\":" + String(wallboxBLE.replyLagEpisodes());
     body += ",\"uptime_s\":" + String(millis() / 1000);
     body += "}";
     return body;

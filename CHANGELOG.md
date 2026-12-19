@@ -6,6 +6,24 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Fixed (charger replies running late, #109)
+- **Readings keep flowing when the charger's replies run late.** Some chargers
+  get stuck sending every reply a few requests late (the reply to one request
+  only comes out when a later one goes in). The stuck replies live in the
+  charger, survive a gateway restart, and only a charger power cycle clears
+  them. Before, every reply looked stale, each request waited its full
+  timeout, the request queue filled and all telemetry stopped.
+- The gateway now spots a steady lag (3 stale replies in a row, all the same
+  number behind), stops waiting out the full timeout, and hands each late
+  reply to a read (`r_dat`, `r_sta`, `r_lse`, ...) to the next request for
+  the same thing, so readings arrive one poll late instead of not at all.
+  Late replies to writes are never reused: the charger still carries out the
+  write, but the caller gets no reply.
+- The log says when the lag starts and ends, with a summary once a minute
+  instead of a line per request. `/api/status` reports `ble_reply_lag` (0 = in
+  step) and `/api/diag/runtime` adds `ble_stale_replies`, `ble_late_used` and
+  `ble_lag_episodes`.
+
 ### Fixed (Pulsar MAX start re-pauses the session, #105)
 - **A start on a paused MAX now charges first time.** The pause-aware start
   sends `s_cmode` to clear the pause and then `w_cha 1`, but the stop guard
