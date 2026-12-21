@@ -37,6 +37,17 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   again after they're built: if there isn't room left to start sending one,
   it's freed and "Gateway busy" is shown instead. And if the largest free block
   stays under 4 KB for 30 seconds, the gateway reboots.
+- **Recovery when WiFi says connected but nothing gets through.** A classic
+  ESP32 could end up with WiFi reporting connected and the gateway otherwise
+  running, but no network traffic at all (no ping, MQTT stuck reconnecting)
+  until power-cycled; the WiFi watchdog only acted on a reported disconnect.
+  The gateway now pings the router every 30 seconds. If neither the router nor
+  MQTT has answered for 2 minutes while WiFi says connected, it restarts WiFi;
+  if that doesn't bring traffic back within 4 minutes, it reboots. A router
+  that never answers ping is not held against the gateway: then only MQTT
+  counts, after 5 minutes, and it only restarts WiFi (no reboot), since a long
+  broker outage looks the same. `/api/health` shows `net_ping_ok`, `net_ok_age_s`,
+  `net_dead_episodes` and `net_dead_restarts`.
 - Thanks @joyride1176 for the report and the measurements.
 
 ### Added (heartbeat failsafe)

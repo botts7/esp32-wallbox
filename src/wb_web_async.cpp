@@ -1,5 +1,6 @@
 #include "wb_web_async.h"
 #include "wb_failsafe.h"
+#include "wb_netprobe.h"
 #include "wb_config.h"
 #include "wb_log.h"
 #include "wb_version.h"
@@ -527,6 +528,7 @@ static void _registerReadOnlyRoutes() {
         doc["ota_proven"]     = wb_health::otaProven();
         doc["ota_min_uptime"] = wb_health::effectiveOtaMinUptimeMs() / 1000;
         wb_heapwatch::toJson(doc.as<JsonObject>());
+        wb_netprobe::toJson(doc.as<JsonObject>());   // #102 connected-but-dead watchdog
         String out;
         serializeJson(doc, out);
         _sendJson(req, std::move(out));

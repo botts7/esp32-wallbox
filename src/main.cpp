@@ -17,6 +17,7 @@
 #include "wb_diag.h"
 #include "wb_charge_log.h"
 #include "wb_net.h"
+#include "wb_netprobe.h"
 #include "wb_web_async.h"
 #include "wb_version.h"
 #include "wb_lse.h"
@@ -609,6 +610,9 @@ void loop() {
     // driver never recovered from left the gateway dark until a power cycle
     // (#95). Safe while never-connected (tick returns early). ~10 us idle.
     wb_net::tick();
+    // Connected-but-dead watchdog (#102): WiFi says connected, nothing gets
+    // through. Pings the router, restarts the WiFi stack, then reboots.
+    wb_netprobe::tick();
 
     if (!netConfigured || !wb_net::isConnected() || g_bootWifiFailedAP) {
         // Boot-fail AP fallback (#182). Two exits, both bounded by the retry

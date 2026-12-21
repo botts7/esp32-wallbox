@@ -283,6 +283,17 @@ bool hostByName(const char* host, IPAddress& out) {
 #endif
 }
 
+#ifndef WB_ETH_W5500
+// Full off/on + begin: the strong recovery for a wedged WiFi/lwIP stack.
+static void _restartStack() {
+    const WBConfig& cfg = configMgr.get();
+    WiFi.disconnect(true, true);
+    WiFi.mode(WIFI_OFF);
+    delay(100);
+    _beginSta(cfg);
+}
+#endif
+
 void tick() {
 #ifdef WB_ETH_W5500
     // Ethernet has no WiFi reconnect/backoff work to drive here; the esp_eth
@@ -361,11 +372,7 @@ void tick() {
         _lastFullRestartMs = now;
         Log.printf("[WiFi] down %us — restarting the WiFi stack (off/on + begin)\n",
                    (unsigned)(downMs / 1000));
-        const WBConfig& cfg = configMgr.get();
-        WiFi.disconnect(true, true);
-        WiFi.mode(WIFI_OFF);
-        delay(100);
-        _beginSta(cfg);
+        _restartStack();
         _backoffMs       = _nextBackoff(_backoffMs);
         _nextAttemptAtMs = now + _backoffMs;
         return;
@@ -384,6 +391,15 @@ void tick() {
     _backoffMs       = _nextBackoff(_backoffMs);
     _nextAttemptAtMs = now + _backoffMs;
 #endif  // WB_ETH_W5500
+}
+
+void restartStack(const char* why) {
+#ifdef WB_ETH_W5500
+    (void)why;   // wired link — nothing to restart
+#else
+    Log.printf("[WiFi] restarting the WiFi stack (off/on + begin): %s\n", why ? why : "");
+    _restartStack();
+#endif
 }
 
 uint32_t lastConnectedAtMs()    { return _lastConnectedAt; }
