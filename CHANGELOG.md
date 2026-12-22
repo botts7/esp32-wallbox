@@ -19,6 +19,12 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   the same thing, so readings arrive one poll late instead of not at all.
   Late replies to writes are never reused: the charger still carries out the
   write, but the caller gets no reply.
+- Starts and stops never decide on a late reply. Before a `w_cha` the
+  gateway reads the charger's state as it is now: while lagging it keeps
+  reading until the reply to its own read comes out (a few requests, a
+  second or two). A reply from before a pause in the app could otherwise
+  make a paused MAX look charging, and the stop would turn it back on. The
+  check that a charge really stopped (not a one-off blip) works the same way.
 - The log says when the lag starts and ends, with a summary once a minute
   instead of a line per request. `/api/status` reports `ble_reply_lag` (0 = in
   step) and `/api/diag/runtime` adds `ble_stale_replies`, `ble_late_used` and

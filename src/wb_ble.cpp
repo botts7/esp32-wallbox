@@ -311,6 +311,16 @@ void WallboxBLE::loop() {
                             && (millis() - _lastCmodeSentMs) < wb_stop_guard::kCmodeSettleMs) {
                         while (wb_stop_guard::stillPaused(fresh)
                                 && (millis() - _lastCmodeSentMs) < wb_stop_guard::kCmodeSettleMs) {
+                            if (_lag.active()) {
+                                // Lag mode (#109): each current read costs K+1
+                                // requests, so don't poll every second. Wait out
+                                // the settle time once, then read again.
+                                const uint32_t gone = millis() - _lastCmodeSentMs;
+                                if (gone < wb_stop_guard::kCmodeSettleMs)
+                                    vTaskDelay(pdMS_TO_TICKS(wb_stop_guard::kCmodeSettleMs - gone));
+                                fresh = _readStatusFresh(3000);
+                                break;
+                            }
                             vTaskDelay(pdMS_TO_TICKS(wb_stop_guard::kCmodePollMs));
                             fresh = _readStatusFresh(3000);
                         }
