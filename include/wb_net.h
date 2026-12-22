@@ -70,4 +70,8 @@ uint32_t lastDisconnectedAtMs(); // millis() of last STA_DISCONNECTED, 0 if neve
 // a future "Reconnect WiFi" button in the UI.
 void forceReconnect();
 
+// Full WiFi stack restart (off/on + begin), logged with `why`. Used by the
+// connected-but-dead watchdog (wb_netprobe). No-op on the Ethernet build.
+void restartStack(const char* why);
+
 }  // namespace wb_net
