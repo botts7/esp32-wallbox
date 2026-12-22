@@ -129,6 +129,20 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - The state machine and the clamp are plain C++ with a host unit test
   (`test/host/test_failsafe.cpp`).
 
+### Added (live solar / grid split of the car's charging power, discussion #10)
+- **Solar Charging Power and Grid Charging Power** sensors (MQTT), and
+  `solar_power` / `grid_power` (kW) in the `r_lse` feed. On a charger with a
+  meter, `surplus_power` is the solar available to the charger, so solar into
+  the car is the smaller of the charging power and the surplus, and grid is
+  the rest. Without a meter it all counts as grid. Verified on a Pulsar Plus
+  with a meter.
+- **The Wallbox account id (`user_id`) is no longer published** in the `r_lse`
+  feed (MQTT, live feed or `/api/command` replies). The command passthrough
+  used to publish the raw reply, so `response/r_lse` also flickered between
+  values with and without the split.
+- **Dashboard Energy Flow** shows solar and grid into the car while charging,
+  and "Unplugged" when no car is connected.
+
 ### Fixed (heap fragmentation from the BLE response parser on classic ESP32)
 - **The response parser reuses one 4 KB buffer** instead of reserving a fresh
   4 KB block for every BAPI command and handing it out with each reply. On a
