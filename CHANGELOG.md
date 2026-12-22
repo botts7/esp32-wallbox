@@ -6,6 +6,30 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Fixed (charger replies running late, #109)
+- **Readings keep flowing when the charger's replies run late.** Some chargers
+  get stuck sending every reply a few requests late (the reply to one request
+  only comes out when a later one goes in). The stuck replies live in the
+  charger, survive a gateway restart, and only a charger power cycle clears
+  them. Before, every reply looked stale, each request waited its full
+  timeout, the request queue filled and all telemetry stopped.
+- The gateway now spots a steady lag (3 stale replies in a row, all the same
+  number behind), stops waiting out the full timeout, and hands each late
+  reply to a read (`r_dat`, `r_sta`, `r_lse`, ...) to the next request for
+  the same thing, so readings arrive one poll late instead of not at all.
+  Late replies to writes are never reused: the charger still carries out the
+  write, but the caller gets no reply.
+- Starts and stops never decide on a late reply. Before a `w_cha` the
+  gateway reads the charger's state as it is now: while lagging it keeps
+  reading until the reply to its own read comes out (a few requests, a
+  second or two). A reply from before a pause in the app could otherwise
+  make a paused MAX look charging, and the stop would turn it back on. The
+  check that a charge really stopped (not a one-off blip) works the same way.
+- The log says when the lag starts and ends, with a summary once a minute
+  instead of a line per request. `/api/status` reports `ble_reply_lag` (0 = in
+  step) and `/api/diag/runtime` adds `ble_stale_replies`, `ble_late_used` and
+  `ble_lag_episodes`.
+
 ### Security
 - **The setup and config pages no longer include your saved passwords.**
   `/config` and `/setup` open without a login (they are where you set one up),
@@ -49,6 +73,15 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   broker outage looks the same. `/api/health` shows `net_ping_ok`, `net_ok_age_s`,
   `net_dead_episodes` and `net_dead_restarts`.
 - Thanks @joyride1176 for the report and the measurements.
+
+### Fixed (crash on a WiFi reconnect, #107)
+- **mDNS is no longer torn down and restarted on every WiFi reconnect.** The
+  mDNS component already follows WiFi itself, and restarting it from the
+  reconnect path could race its own task and crash the gateway
+  (LoadProhibited in `_mdns_remove_scheduled_answer`). On WiFi it now starts
+  once and is left running; Ethernet (W5500) still rebinds on every new
+  address. Tested with 40 forced WiFi drops on an ESP32-S3: no crash, WiFi
+  back in 7 to 12 s each time, and `.local` still answering.
 
 ### Fixed (Pulsar MAX start re-pauses the session, #105)
 - **A start on a paused MAX now charges first time.** The pause-aware start
