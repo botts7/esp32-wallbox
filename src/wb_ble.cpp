@@ -298,6 +298,21 @@ void WallboxBLE::loop() {
                     const bool legacy = isLegacyPulsar();
                     String fresh;
                     if (!recent && !legacy) fresh = _sendCommandDirect(bapi::MET_GET_STATUS, "null", 3000);
+                    // Pause-aware start (#105): right after a pause-clearing
+                    // s_cmode, give the charger time to act on it. If it resumes
+                    // on its own (MAX, Eco-Smart off) the guard then sees a started
+                    // session and skips the w_cha 1 that would toggle it back to
+                    // paused; if Eco-Smart re-queues it, w_cha 1 still goes out.
+                    if (kind == wb_stop_guard::Kind::Start && !recent && !legacy
+                            && _lastCmodeSentMs != 0
+                            && (millis() - _lastCmodeSentMs) < wb_stop_guard::kCmodeSettleMs) {
+                        while (wb_stop_guard::stillPaused(fresh)
+                                && (millis() - _lastCmodeSentMs) < wb_stop_guard::kCmodeSettleMs) {
+                            vTaskDelay(pdMS_TO_TICKS(wb_stop_guard::kCmodePollMs));
+                            fresh = _sendCommandDirect(bapi::MET_GET_STATUS, "null", 3000);
+                        }
+                        _lastCmodeSentMs = 0;   // one settle per s_cmode
+                    }
                     const wb_stop_guard::Verdict v = wb_stop_guard::decide(kind, recent, fresh, legacy);
                     if (v == wb_stop_guard::Verdict::Send) {
                         resp = _sendCommandDirect(req.met, req.par, to);
@@ -334,6 +349,8 @@ void WallboxBLE::loop() {
                             vTaskDelay(pdMS_TO_TICKS(wb_stop_guard::kSettleBeforeCmodeMs - since));
                     }
                     resp = _sendCommandDirect(req.met, req.par, to);
+                    if (strcmp(req.met, "s_cmode") == 0 && strstr(req.par, "\"mode\":0"))
+                        _lastCmodeSentMs = millis();   // a start right after it settles first (#105)
                     if (wb_bapi_caps::isRead(req.met, req.par)) wb_bapi_caps::record(req.met, resp);
                 }
                 // Phase 3: hoist the response body into a shared_ptr so
