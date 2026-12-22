@@ -2652,6 +2652,14 @@ static String _wifiReasonExplain(uint8_t r) {
     }
 }
 
+// Saved passwords are never written into a page: /config and /setup are open
+// (no login), so echoing them leaked the WiFi, MQTT and admin passwords to
+// anyone on the LAN. The field stays empty; a blank field on save keeps the
+// saved value (wb_applySaveForm). This returns the placeholder to show.
+static String pwPlaceholder(const String& saved, const char* fallback) {
+    return saved.length() ? String("Saved. Leave blank to keep it") : String(fallback);
+}
+
 String wb_buildSetupPage() {
     const WBConfig& cfg = configMgr.get();
     // Pre-reserve to avoid heap-fragmentation panics. ~26 KB observed.
@@ -2740,8 +2748,8 @@ String wb_buildSetupPage() {
     </div>
     <div id='wifi-results' style='display:none;background:var(--elevated);border-radius:8px;padding:6px;margin-top:6px;max-height:200px;overflow-y:auto'></div>
     <label>Password</label>
-    <input type='password' name='wifi_pass' value=')HTML";
-    page += cfg.wifiPass;
+    <input type='password' name='wifi_pass' value='' placeholder=')HTML";
+    page += pwPlaceholder(cfg.wifiPass, "");
     page += R"HTML(' autocomplete='off'>
   </div>
 </div>
@@ -2771,8 +2779,8 @@ String wb_buildSetupPage() {
     page += cfg.mqttUser;
     page += R"HTML(' placeholder='Leave blank for anonymous brokers'>
     <label>Password (optional)</label>
-    <input type='password' name='mqtt_pass' value=')HTML";
-    page += cfg.mqttPass;
+    <input type='password' name='mqtt_pass' value='' placeholder=')HTML";
+    page += pwPlaceholder(cfg.mqttPass, "");
     page += R"HTML(' autocomplete='off'>
   </div>
 </div>
@@ -2803,9 +2811,9 @@ String wb_buildSetupPage() {
     </select>
     <p style='color:var(--text3);font-size:.78em;margin:6px 0 0'><b>Auto-detect</b> stores as MAX and lets the gateway switch to Plus protocol on first connect if the charger advertises the dual-char service (Pulsar MAX 6.11.26+).</p>
     <label>Bluetooth Passcode (optional)</label>
-    <input name='ble_pin' value=')HTML";
-    page += cfg.blePin;
-    page += R"HTML(' placeholder='Leave blank unless the Wallbox app shows one'>
+    <input name='ble_pin' value='' placeholder=')HTML";
+    page += pwPlaceholder(cfg.blePin, "Leave blank unless the Wallbox app shows one");
+    page += R"HTML('>
     <p style='color:var(--text3);font-size:.78em;margin:6px 0 0'>For Pulsar Plus or Pulsar MAX firmware 6.11+ the Wallbox app shows an 8-digit Bluetooth Passcode under your charger's Settings. Copy it here.</p>
   </div>
 </div>
@@ -2831,13 +2839,13 @@ String wb_buildSetupPage() {
     page += cfg.authUser;
     page += R"HTML(' autocomplete='username'>
       <label>Password</label>
-      <input type='password' name='auth_pass' id='auth_pass' value=')HTML";
-    page += cfg.authPass;
+      <input type='password' name='auth_pass' id='auth_pass' value='' data-saved=')HTML";
+    page += cfg.authPass.length() ? "1" : "";
+    page += R"HTML(' placeholder=')HTML";
+    page += pwPlaceholder(cfg.authPass, "");
     page += R"HTML(' autocomplete='new-password'>
       <label>Confirm password</label>
-      <input type='password' id='auth_pass_confirm' value=')HTML";
-    page += cfg.authPass;
-    page += R"HTML(' autocomplete='new-password'>
+      <input type='password' id='auth_pass_confirm' value='' autocomplete='new-password'>
       <p style='color:var(--text3);font-size:.78em;margin:6px 0 0'>Lost the password? A factory reset clears it.</p>
     </div>
   </div>
@@ -2910,7 +2918,7 @@ function wizFinalValidate(){
     var p1=document.getElementById('auth_pass').value;
     var p2=document.getElementById('auth_pass_confirm').value;
     if(p1!==p2){toast('Passwords do not match','error');return false}
-    if(!p1){if(!confirm('Login required but password is empty. Continue without a password?'))return false}
+    if(!p1&&!document.getElementById('auth_pass').dataset.saved){if(!confirm('Login required but password is empty. Continue without a password?'))return false}
   }
   return true;
 }
@@ -2998,12 +3006,16 @@ static void handleSetup() {
     http.send(200, "text/html", wb_buildSetupPage());
 }
 
-String wb_buildConfigPage() {
+// /config body only, without htmlHead/htmlFoot (#102). The async server sends
+// head, body and foot as three separate Strings, so the page never needs one
+// ~24 KB contiguous block (it outgrew its old 24000 reserve, so the final
+// appends also needed a realloc to a second ~24 KB block) and the ~10 KB head
+// is no longer copied into the page while its own String is still alive.
+// ~12 KB on 3.2.25; reserve leaves room for later additions.
+String wb_buildConfigBody() {
     const WBConfig& cfg = configMgr.get();
-    // Pre-reserve to avoid heap-fragmentation panics. ~21 KB observed.
     String page;
-    page.reserve(24000);
-    page += htmlHead("Config");
+    page.reserve(16000);
 
     page += "<h1>&#x1F527; Configuration</h1>";
 
@@ -3045,7 +3057,7 @@ String wb_buildConfigPage() {
     page += "<input id='wifi_ssid' name='wifi_ssid' value='" + cfg.wifiSSID + "' placeholder='Type SSID or scan' style='flex:1;margin:0'>";
     page += "<button type='button' id='wifiScanBtn' class='btn btn-outline' style='width:80px;padding:0;margin:0' onclick='scanWifi()'>Scan</button></div>";
     page += "<div id='wifi-results' style='display:none;background:var(--elevated);border-radius:8px;padding:6px;margin-top:-6px;margin-bottom:14px;max-height:200px;overflow-y:auto'></div>";
-    page += "<label>Password</label><input type='password' name='wifi_pass' value='" + cfg.wifiPass + "' autocomplete='off'>";
+    page += "<label>Password</label><input type='password' name='wifi_pass' value='' placeholder='" + pwPlaceholder(cfg.wifiPass, "") + "' autocomplete='off'>";
     page += "</div></div>";
 
     // ---------- Panel 1: MQTT ----------
@@ -3054,7 +3066,9 @@ String wb_buildConfigPage() {
     page += "<div class='row'><div><label>Port</label><input name='mqtt_port' type='number' value='" + String(cfg.mqttPort) + "'></div>";
     page += "<div><label>Client ID</label><input name='mqtt_cid' value='" + cfg.mqttClientId + "'></div></div>";
     page += "<label>Username</label><input name='mqtt_user' value='" + cfg.mqttUser + "' placeholder='optional'>";
-    page += "<label>Password</label><input type='password' name='mqtt_pass' value='" + cfg.mqttPass + "' placeholder='optional' autocomplete='off'>";
+    page += "<label>Password</label><input type='password' name='mqtt_pass' value='' placeholder='" + pwPlaceholder(cfg.mqttPass, "optional") + "' autocomplete='off'>";
+    if (cfg.mqttPass.length())
+        page += "<label style='font-weight:400'><input type='checkbox' name='mqtt_pass_clear' value='1' style='width:auto;margin-right:6px'>Remove the saved password</label>";
     page += "</div></div>";
 
     // ---------- Panel 2: Charger BLE ----------
@@ -3063,7 +3077,9 @@ String wb_buildConfigPage() {
     page += "<div id='scanResults'></div>";
     page += "<label>BLE Address</label><input id='ble_addr' name='ble_addr' value='" + cfg.bleAddr + "' placeholder='6C1DEB309808' onchange='formatMAC(this)'>";
     page += "<p class='help'>With or without colons</p>";
-    page += "<label>Bluetooth Passcode <span style='color:var(--text3);font-weight:400'>(also called \"BLE PIN\")</span></label><input name='ble_pin' value='" + cfg.blePin + "' placeholder='Leave blank if your firmware has no passcode'>";
+    page += "<label>Bluetooth Passcode <span style='color:var(--text3);font-weight:400'>(also called \"BLE PIN\")</span></label><input name='ble_pin' value='' placeholder='" + pwPlaceholder(cfg.blePin, "Leave blank if your firmware has no passcode") + "'>";
+    if (cfg.blePin.length())
+        page += "<label style='font-weight:400'><input type='checkbox' name='ble_pin_clear' value='1' style='width:auto;margin-right:6px'>Remove the saved passcode</label>";
     page += "<p class='help'>For Pulsar Plus / newer Pulsar MAX firmware (6.11+): open the Wallbox app, go to your charger &rarr; Settings, and look for <b>Bluetooth Passcode</b>. Copy that 8-digit code here. On older firmware leave blank.</p>";
     page += "</div></div>";
 
@@ -3079,7 +3095,10 @@ String wb_buildConfigPage() {
     page += "<select name='auth_en'><option value='0'" + String(cfg.authEnabled ? "" : " selected") + ">Disabled</option><option value='1'" + String(cfg.authEnabled ? " selected" : "") + ">Enabled</option></select>";
     page += "<div class='row'>";
     page += "<div><label>Username</label><input name='auth_user' value='" + cfg.authUser + "'></div>";
-    page += "<div><label>Password <span style='color:var(--text3);font-weight:400'>(recommended)</span></label><input type='password' name='auth_pass' value='" + cfg.authPass + "' placeholder='Leave blank to skip - local network only' autocomplete='new-password'></div>";
+    page += "<div><label>Password <span style='color:var(--text3);font-weight:400'>(recommended)</span></label><input type='password' name='auth_pass' value='' placeholder='" + pwPlaceholder(cfg.authPass, "Leave blank to skip - local network only") + "' autocomplete='new-password'>";
+    if (cfg.authPass.length())
+        page += "<label style='font-weight:400'><input type='checkbox' name='auth_pass_clear' value='1' style='width:auto;margin-right:6px'>Remove the saved password</label>";
+    page += "</div>";
     page += "</div>";
     page += "<p class='help'>When enabled, all control actions and OTA require login. Dashboard viewing remains open. If you set a password and leave auth disabled, we'll enable it for you.</p>";
     page += "</div></div>";
@@ -3203,9 +3222,21 @@ try{var n=parseInt(localStorage.getItem('wb-cfg-tab')||'0',10);if(n>=0&&n<5)cfgT
 
     page += "<button type='button' class='btn btn-danger' style='margin-top:10px' onclick='confirm2(\"Erase all settings and reboot into setup mode?\",function(){var f=document.createElement(\"form\");f.method=\"POST\";f.action=\"/reset\";var i=document.createElement(\"input\");i.type=\"hidden\";i.name=\"csrf\";i.value=\"" + csrfToken + "\";f.appendChild(i);document.body.appendChild(f);f.submit()})'>&#x1F5D1; Factory Reset</button>";
 
+    return page;
+}
+
+// Whole /config page as one String. Only the legacy sync server (port 81)
+// still uses this; the async server sends head/body/foot separately.
+String wb_buildConfigPage() {
+    String page = htmlHead("Config");
+    page += wb_buildConfigBody();
     page += htmlFoot("/config");
     return page;
 }
+
+// Shared page chrome for the async server's multi-part HTML sends (#102).
+String wb_htmlHead(const char* title) { return htmlHead(title); }
+String wb_htmlFoot(const char* activePath) { return htmlFoot(activePath); }
 
 static void handleConfig() {
     http.send(200, "text/html", wb_buildConfigPage());
@@ -3641,14 +3672,29 @@ static void handleSave() {
 // invokes webServer.requestReboot().
 String wb_applySaveForm(std::function<String(const char*)> getArg) {
     WBConfig& cfg = configMgr.mut();
-    cfg.wifiSSID = getArg("wifi_ssid"); cfg.wifiPass = getArg("wifi_pass");
+    // Pages never carry saved passwords, so a blank password field keeps the
+    // saved one. WiFi: a blank password with a DIFFERENT network is taken as
+    // blank (an open network). MQTT / admin: a "remove" box clears it.
+    const String ssid = getArg("wifi_ssid"), wifiPass = getArg("wifi_pass");
+    if (wifiPass.length() || ssid != cfg.wifiSSID) cfg.wifiPass = wifiPass;
+    cfg.wifiSSID = ssid;
     cfg.mqttHost = getArg("mqtt_host"); cfg.mqttPort = getArg("mqtt_port").toInt();
-    cfg.mqttUser = getArg("mqtt_user"); cfg.mqttPass = getArg("mqtt_pass");
+    cfg.mqttUser = getArg("mqtt_user");
+    const String mqttPass = getArg("mqtt_pass");
+    if (mqttPass.length()) cfg.mqttPass = mqttPass;
+    else if (getArg("mqtt_pass_clear") == "1") cfg.mqttPass = "";
     cfg.mqttClientId = getArg("mqtt_cid");
     cfg.authEnabled = getArg("auth_en") == "1";
-    cfg.authUser = getArg("auth_user"); cfg.authPass = getArg("auth_pass");
+    cfg.authUser = getArg("auth_user");
+    const String authPass = getArg("auth_pass");
+    if (authPass.length()) cfg.authPass = authPass;
+    else if (getArg("auth_pass_clear") == "1") cfg.authPass = "";
     if (!cfg.authEnabled && cfg.authPass.length() > 0) cfg.authEnabled = true;
-    cfg.bleAddr = normalizeMAC(getArg("ble_addr")); cfg.blePin = getArg("ble_pin");
+    cfg.bleAddr = normalizeMAC(getArg("ble_addr"));
+    // Like the passwords: the page never carries the saved passcode.
+    const String blePin = getArg("ble_pin");
+    if (blePin.length()) cfg.blePin = blePin;
+    else if (getArg("ble_pin_clear") == "1") cfg.blePin = "";
     cfg.bleService = getArg("ble_svc"); cfg.bleChar = getArg("ble_chr");
     cfg.bleTxChar = getArg("ble_txchr");
     cfg.chargerModel = getArg("chg_model");
@@ -4383,11 +4429,11 @@ static void handleSessionsPage() {
 // Note: auth check is the caller's responsibility — both servers
 // gate the page behind their own auth helper before invoking the
 // builder.
-String wb_buildOtaPage() {
-    // Pre-reserve to avoid heap-fragmentation panics. ~17 KB observed.
+// /ota body only (#102): static, ~4 KB. The async server sends head, body and
+// foot as separate Strings instead of one 20 KB reserved block.
+String wb_buildOtaBody() {
     String page;
-    page.reserve(20000);
-    page += htmlHead("Firmware Update");
+    page.reserve(4600);
     page += R"HTML(
 <div class='loading' id='ld'><div class='ld-spin'></div>Loading...</div>
 <div id='pg' style='display:none'>
@@ -4487,6 +4533,13 @@ function _doOtaUpload(f){
 document.getElementById('ld').style.display='none';document.getElementById('pg').style.display='block';
 </script>
 )HTML";
+    return page;
+}
+
+// Whole /ota page as one String (legacy sync server only).
+String wb_buildOtaPage() {
+    String page = htmlHead("Firmware Update");
+    page += wb_buildOtaBody();
     page += htmlFoot("/info");
     return page;
 }

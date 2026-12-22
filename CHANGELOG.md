@@ -24,6 +24,59 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   step) and `/api/diag/runtime` adds `ble_stale_replies`, `ble_late_used` and
   `ble_lag_episodes`.
 
+### Security
+- **The setup and config pages no longer include your saved passwords.**
+  `/config` and `/setup` open without a login (they are where you set one up),
+  and they used to fill the WiFi, MQTT and admin password fields, and the
+  charger's Bluetooth passcode, with the saved values, so anyone who could reach
+  the gateway could read them from the page source. The fields now stay empty
+  and say "Saved. Leave blank to keep it"; leaving one blank keeps the saved
+  value. The MQTT password, admin password and Bluetooth passcode have a
+  "Remove the saved..." box to clear them. A blank WiFi password with a
+  different network name is still saved as blank (open networks). If you
+  haven't set an admin password, setting one is recommended.
+
+### Fixed (classic ESP32 hangs when opening /config or /ota, #102)
+- **/config and /ota are sent in parts** (page head, body and foot), so they no
+  longer need one ~24 KB block of memory. The /config page had grown past its
+  24 KB buffer; on a classic ESP32-WROOM a failed allocation mid-send stalled
+  the response forever, pinned the memory, starved WiFi (no ping, no MQTT) and
+  left the gateway hung until power-cycled, with no watchdog reset.
+- **A stalled web response is now dropped** after 15 seconds without progress,
+  freeing its memory.
+- **The "Gateway busy" page waits for the memory the page actually needs**
+  instead of a fixed 40 KB, which a classic ESP32 rarely has, so it reloads on
+  its own again.
+- **Low-memory recovery:** if free memory stays under 10 KB for 30 seconds, the
+  gateway reboots instead of staying unreachable.
+- **Fragmented memory is caught too.** A classic ESP32 could hang with plenty
+  of free memory but no free block over about 2 KB, so a page could not start
+  sending, while the free-memory check never tripped. Pages are now checked
+  again after they're built: if there isn't room left to start sending one,
+  it's freed and "Gateway busy" is shown instead. And if the largest free block
+  stays under 4 KB for 30 seconds, the gateway reboots.
+- **Recovery when WiFi says connected but nothing gets through.** A classic
+  ESP32 could end up with WiFi reporting connected and the gateway otherwise
+  running, but no network traffic at all (no ping, MQTT stuck reconnecting)
+  until power-cycled; the WiFi watchdog only acted on a reported disconnect.
+  The gateway now pings the router every 30 seconds. If neither the router nor
+  MQTT has answered for 2 minutes while WiFi says connected, it restarts WiFi;
+  if that doesn't bring traffic back within 4 minutes, it reboots. A router
+  that never answers ping is not held against the gateway: then only MQTT
+  counts, after 5 minutes, and it only restarts WiFi (no reboot), since a long
+  broker outage looks the same. `/api/health` shows `net_ping_ok`, `net_ok_age_s`,
+  `net_dead_episodes` and `net_dead_restarts`.
+- Thanks @joyride1176 for the report and the measurements.
+
+### Fixed (crash on a WiFi reconnect, #107)
+- **mDNS is no longer torn down and restarted on every WiFi reconnect.** The
+  mDNS component already follows WiFi itself, and restarting it from the
+  reconnect path could race its own task and crash the gateway
+  (LoadProhibited in `_mdns_remove_scheduled_answer`). On WiFi it now starts
+  once and is left running; Ethernet (W5500) still rebinds on every new
+  address. Tested with 40 forced WiFi drops on an ESP32-S3: no crash, WiFi
+  back in 7 to 12 s each time, and `.local` still answering.
+
 ### Fixed (Pulsar MAX start re-pauses the session, #105)
 - **A start on a paused MAX now charges first time.** The pause-aware start
   sends `s_cmode` to clear the pause and then `w_cha 1`, but the stop guard
