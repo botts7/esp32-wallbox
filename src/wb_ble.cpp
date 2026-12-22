@@ -297,7 +297,10 @@ void WallboxBLE::loop() {
                     // enum differs, so only the time windows apply there.
                     const bool legacy = isLegacyPulsar();
                     String fresh;
-                    if (!recent && !legacy) fresh = _sendCommandDirect(bapi::MET_GET_STATUS, "null", 3000);
+                    // A current read, never a kept late r_dat: one from before an
+                    // app or schedule pause would make a paused session look
+                    // started, and w_cha would toggle it back on (#109).
+                    if (!recent && !legacy) fresh = _readStatusFresh(3000);
                     // Pause-aware start (#105): right after a pause-clearing
                     // s_cmode, give the charger time to act on it. If it resumes
                     // on its own (MAX, Eco-Smart off) the guard then sees a started
@@ -309,7 +312,7 @@ void WallboxBLE::loop() {
                         while (wb_stop_guard::stillPaused(fresh)
                                 && (millis() - _lastCmodeSentMs) < wb_stop_guard::kCmodeSettleMs) {
                             vTaskDelay(pdMS_TO_TICKS(wb_stop_guard::kCmodePollMs));
-                            fresh = _sendCommandDirect(bapi::MET_GET_STATUS, "null", 3000);
+                            fresh = _readStatusFresh(3000);
                         }
                         _lastCmodeSentMs = 0;   // one settle per s_cmode
                     }
@@ -1376,7 +1379,8 @@ uint32_t WallboxBLE::enqueueRequest(const char* met, const char* par,
     return req.reqId;
 }
 
-String WallboxBLE::_sendCommandDirect(const char* met, const char* par, uint32_t timeoutMs) {
+String WallboxBLE::_sendCommandDirect(const char* met, const char* par, uint32_t timeoutMs,
+                                      int minLateId) {
     // Crash-trace breadcrumb: record the BAPI method we're about to
     // write so a panic in BLE-write land tells us which command was
     // in flight. RTC NOINIT survives the reset.
@@ -1431,8 +1435,9 @@ String WallboxBLE::_sendCommandDirect(const char* met, const char* par, uint32_t
     // concurrently would corrupt the buffer.
     if (_parserMutex) xSemaphoreTake(_parserMutex, portMAX_DELAY);
     // #109: a complete reply that came in AFTER the previous wait gave up and
-    // before this write means the charger is slow, not stuck (a stuck one only
-    // lets a reply out when a request goes in). Keep it, and leave lag mode.
+    // before this write. The previous request's own reply means the charger is
+    // slow, not stuck (leave lag mode); one further behind is still lag. Keep
+    // it either way.
     String between;
     if (_responseReady) between = std::move(_lastResponse);
     _parser.reset();
@@ -1445,7 +1450,7 @@ String WallboxBLE::_sendCommandDirect(const char* met, const char* par, uint32_t
             bId = bDoc["id"].as<int>();
         if (bId >= 0) {
             const bool was = _lag.active();
-            _lag.onBetween();
+            _lag.onBetween(id - 1, bId);   // slow-in-step, or a slow stuck reply
             _keepLate(bId, between);
             _syncLagStats(was);
         }
@@ -1588,7 +1593,7 @@ String WallboxBLE::_sendCommandDirect(const char* met, const char* par, uint32_t
     // A late reply to an earlier request for the same read stands in (#109).
     bool lateUsed = false;
     if (!matched && wb_reply_lag::isReadMethod(met)
-            && _lateStore.take(met, parH, resp, millis())) {
+            && _lateStore.take(met, parH, resp, millis(), minLateId)) {
         matched = true;
         lateUsed = true;
         _replyLateUsed = _replyLateUsed + 1;
@@ -1621,6 +1626,18 @@ String WallboxBLE::_sendCommandDirect(const char* met, const char* par, uint32_t
         Log.printf("[BLE] SLOW round-trip %s: %ums\n", met, (unsigned)rtMs);
     if (_cmdMutex) xSemaphoreGive(_cmdMutex);
     return resp;  // RVO + move = zero additional copies on the return
+}
+
+// r_dat sent now, never an older kept reply (#109). In lag mode a read's own
+// reply only comes out K requests later, so keep reading r_dat (at most K+1
+// times) until the reply to the first of these reads comes out.
+String WallboxBLE::_readStatusFresh(uint32_t timeoutMs) {
+    const int since = _nextId;   // replies to requests from here on are current
+    String r = _sendCommandDirect(bapi::MET_GET_STATUS, "null", timeoutMs, since);
+    for (int n = 0; r.isEmpty() && _lag.active() && _state == State::CONNECTED
+                    && n <= _lag.offset(); n++)
+        r = _sendCommandDirect(bapi::MET_GET_STATUS, "null", timeoutMs, since);
+    return r;
 }
 
 // #109 late replies. These run inside _sendCommandDirect, under _cmdMutex
@@ -1828,7 +1845,8 @@ void WallboxBLE::_pollStatus() {
             }
         } else if (prevSt == 1 && newSt != 1 && _state == State::CONNECTED) {
             delay(50);
-            String confirm = _sendCommandDirect(bapi::MET_GET_STATUS);
+            // A second, current reading: a kept late reply is not one (#109).
+            String confirm = _readStatusFresh(5000);
             int confSt = _statusStOf(confirm);
             if (confSt == 1 || confirm.isEmpty() || !wb_poll_guard::statusFieldValid(confSt)) {
                 storeStatus = false;   // transient blip / dropped or invalid confirm -> hold last-good

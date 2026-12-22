@@ -627,7 +627,13 @@ private:
     // internal callers (periodic polls, keepalive, post-connect
     // identity reads, PIN auth, drain loop). External callers go
     // through the public sendCommand() wrapper which queues + waits.
-    String _sendCommandDirect(const char* met, const char* par = "null", uint32_t timeoutMs = 5000);
+    // minLateId: a kept late reply (#109) only stands in for this read if its
+    // request id is at least this. 0 = any kept reply.
+    String _sendCommandDirect(const char* met, const char* par = "null", uint32_t timeoutMs = 5000,
+                              int minLateId = 0);
+    // r_dat as it is now, never an older kept reply: for reads that decide
+    // something (stop/start guard, blip confirm).
+    String _readStatusFresh(uint32_t timeoutMs);
     // Periodic read that skips methods this charger doesn't support
     // (wb_bapi_caps) and records every reply. Same signature as above.
     String _pollRead(const char* met, const char* par = "null", uint32_t timeoutMs = 5000);

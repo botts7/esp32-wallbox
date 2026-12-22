@@ -51,12 +51,20 @@ inline uint32_t parHash(const char* par) {
 }
 
 // Read-only methods whose late reply can stand in for a fresh one: the reply
-// is the same kind of data, just a few seconds older.
+// is the same kind of data, just a few seconds older. Anything not listed
+// counts as a write (makes earlier kept replies stale), the safe side.
 inline bool isReadMethod(const char* met) {
     if (!met || !met[0]) return false;
-    if ((met[0] == 'r' || met[0] == 'g') && met[1] == '_') return true;
-    return strcmp(met, "gnsta") == 0 || strcmp(met, "fw_v_") == 0
-        || strcmp(met, "read_pin") == 0;
+    if ((met[0] == 'r' || met[0] == 'g') && met[1] == '_') return true;   // r_dat, g_tzn, ...
+    if (strncmp(met, "get_", 4) == 0) return true;                       // get_grid_conf, ...
+    static const char* const kReads[] = {
+        "gnsta", "fw_v_", "read_pin", "ping",
+        "gulck", "gwsta", "gwnet", "gmsta", "gmcon", "gpmod",
+        "read_gc_params", "gcert_ocpp", "supdp",
+    };
+    for (const char* r : kReads)
+        if (strcmp(met, r) == 0) return true;
+    return false;
 }
 
 class LagTracker {
@@ -96,9 +104,14 @@ public:
         if (!_active) return;
         if (++_silent >= kSilentExit) onMatch();
     }
-    // A reply turned up between requests (after a wait gave up, before the
-    // next write): the charger is slow, not stuck.
-    void onBetween() { onMatch(); }
+    // A reply (id `got`) turned up between requests, after the wait for
+    // request `prev` gave up and before the next write. If it is prev's own
+    // reply the charger is slow but in step. If it is further behind, it is a
+    // stuck charger's late reply that just took a while to come out: still lag.
+    void onBetween(int prev, int got) {
+        if (got == prev) onMatch();
+        else onStale(prev, got);
+    }
     void reset() { onMatch(); }
     bool active() const { return _active; }
     int offset() const { return _active ? _offset : 0; }
@@ -161,6 +174,9 @@ public:
         if (slot >= 0) {
             if (id <= _s[slot].floorId) return;                 // older than what we have/used
         } else {
+            // No slot: this read's floor may have been evicted. Don't let a
+            // reply older than any evicted floor back in.
+            if (id <= _evictedFloor) return;
             slot = pickFree();
             set(slot, met, ph);
         }
@@ -171,13 +187,13 @@ public:
         s.at = now ? now : 1;
         s.full = true;
     }
-    // Hand out the kept reply for met/ph (and forget it), if fresh and not
-    // older than the last write.
-    bool take(const char* met, uint32_t ph, Str& out, uint32_t now) {
+    // Hand out the kept reply for met/ph (and forget it), if fresh, not older
+    // than the last write, and from request `minId` or later.
+    bool take(const char* met, uint32_t ph, Str& out, uint32_t now, int minId = 0) {
         const int i = find(met, ph);
         if (i < 0 || !_s[i].full) return false;
         Slot& s = _s[i];
-        const bool ok = (now - s.at) <= kMaxLateAgeMs && s.id >= _lastWriteId;
+        const bool ok = (now - s.at) <= kMaxLateAgeMs && s.id >= _lastWriteId && s.id >= minId;
         if (ok) out = std::move(s.json);
         s.json = Str();
         s.full = false;
@@ -186,7 +202,10 @@ public:
     // An exact reply (request `id`) was used for met/ph: anything older is stale.
     void fresh(const char* met, uint32_t ph, int id) {
         int i = find(met, ph);
-        if (i < 0) { i = pickFree(); set(i, met, ph); }
+        if (i < 0) {
+            if (id <= _evictedFloor) return;                    // already covered
+            i = pickFree(); set(i, met, ph);
+        }
         _s[i].json = Str();
         _s[i].full = false;
         if (id > _s[i].floorId) _s[i].floorId = id;
@@ -200,6 +219,7 @@ public:
     void clear() {
         for (int i = 0; i < N; i++) { _s[i] = Slot(); }
         _lastWriteId = 0;
+        _evictedFloor = 0;
     }
     int kept() const { int n = 0; for (int i = 0; i < N; i++) n += _s[i].full; return n; }
 
@@ -215,6 +235,7 @@ private:
     };
     Slot _s[N];
     int _lastWriteId = 0;
+    int _evictedFloor = 0;   // highest floorId of a slot given to another read
     uint8_t _rr = 0;
     int find(const char* met, uint32_t ph) const {
         for (int i = 0; i < N; i++)
@@ -228,6 +249,7 @@ private:
         return _rr;
     }
     void set(int i, const char* met, uint32_t ph) {
+        if (_s[i].used && _s[i].floorId > _evictedFloor) _evictedFloor = _s[i].floorId;
         _s[i] = Slot();
         strncpy(_s[i].met, met, sizeof(_s[i].met) - 1);
         _s[i].ph = ph;

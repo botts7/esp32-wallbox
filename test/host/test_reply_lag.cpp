@@ -20,6 +20,12 @@ int main() {
     assert(!isReadMethod("w_mxI"));
     assert(!isReadMethod("Wtime"));
     assert(!isReadMethod("rbt"));
+    // Polled getters without an r_/g_ prefix are reads too (review of #110).
+    assert(isReadMethod("gwsta") && isReadMethod("gulck") && isReadMethod("gmsta"));
+    assert(isReadMethod("gwnet") && isReadMethod("gmcon") && isReadMethod("gpmod"));
+    assert(isReadMethod("ping") && isReadMethod("get_grid_conf"));
+    assert(!isReadMethod("rebot") && !isReadMethod("s_cmode") && !isReadMethod("set_pin"));
+    assert(!isReadMethod("swsta") && !isReadMethod("sulck") && !isReadMethod("clr_sch"));
     assert(!isReadMethod(""));
     assert(!isReadMethod(nullptr));
 
@@ -88,7 +94,13 @@ int main() {
     assert(!w.active());
     for (int i = 0; i < 3; i++) w.onStale(30 + i, 27 + i);
     assert(w.active());
-    w.onBetween();
+    w.onBetween(33, 30);                       // between, but still 3 behind: a slow STUCK reply
+    assert(w.active() && w.offset() == 3);
+    w.onSilent();                              // the wait it arrived after had no reply...
+    w.onBetween(35, 32);                       // ...but each slow late reply resets the count
+    w.onSilent();
+    assert(w.active());
+    w.onBetween(36, 36);                       // the previous request's own reply: slow, in step
     assert(!w.active());
     w.onSilent();                              // no effect outside lag mode
     assert(!w.active());
@@ -147,6 +159,39 @@ int main() {
     small.keep("r_b", P, 2, S("b"), 1);
     small.keep("r_c", P, 3, S("c"), 1);
     assert(small.take("r_c", P, out, 1) && out == "c");
+    // minId: only a reply to a request sent from then on (stop guard, #110).
+    {
+        LateStore<S> g;
+        g.keep("r_dat", P, 70, S("before"), 1);
+        assert(!g.take("r_dat", P, out, 1, 72));          // predates the guard's first read
+        g.keep("r_dat", P, 72, S("current"), 1);           // the guard's own first read
+        assert(g.take("r_dat", P, out, 1, 72) && out == "current");
+    }
+    // An evicted read keeps its floor: an older late reply can't sneak back
+    // in once its slot went to another read (review of #110).
+    {
+        LateStore<S, 2> ev;
+        ev.fresh("r_dat", P, 50);              // exact r_dat id 50 used
+        ev.fresh("r_sta", P, 51);
+        ev.fresh("r_lse", P, 52);              // evicts one of them
+        ev.fresh("r_not", P, 53);              // evicts the other
+        ev.keep("r_dat", P, 45, S("old"), 1);  // late reply older than what was shown
+        assert(!ev.take("r_dat", P, out, 1));
+        ev.keep("r_dat", P, 60, S("new"), 1);  // newer than any evicted floor: fine
+        assert(ev.take("r_dat", P, out, 1) && out == "new");
+    }
+    // In lag mode replies come out in order, so churn doesn't lose them.
+    {
+        LateStore<S, 2> lag;
+        int id = 100;
+        const char* reads[] = {"r_dat", "r_sta", "r_lse", "r_not"};
+        for (int round = 0; round < 3; round++)
+            for (const char* r : reads) {
+                lag.keep(r, P, id, S("v"), 1);
+                assert(lag.take(r, P, out, 1));
+                id++;
+            }
+    }
     // clear() forgets everything, including the last write.
     st.clear();
     st.keep("r_dat", P, 1, S("one"), 5);
