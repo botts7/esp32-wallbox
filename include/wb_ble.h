@@ -206,7 +206,7 @@ public:
     bool schedulePaused();
     // startStopRedundant(): true if a start/stop command is a no-op given the
     // current cached charging state (start while already charging, or stop while
-    // already stopped). Used to make start/stop idempotent so a redundant w_cha
+    // already stopped; a stop at st 2, car full, is not redundant, #112). Used to make start/stop idempotent so a redundant w_cha
     // write can't flip the state on chargers that treat it as a toggle (#23).
     bool startStopRedundant(bool wantStart);
     // plugReminderActive(): true when a charge is due within leadMinutes
@@ -597,6 +597,7 @@ private:
     SemaphoreHandle_t _responseMapMutex = nullptr;
     // Internal: store a response in the map under _responseMapMutex.
     // No-op if reqId == 0 (fire-and-forget) or json is empty.
+    int _cachedStatusCode();   // last polled r_dat.st, -1 when there is none
     void _storeResponse(uint32_t reqId, std::shared_ptr<String> json);
 
     // Step 5: pending-MQTT-publish ring. BLE-task drain enqueues

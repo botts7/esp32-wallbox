@@ -6,6 +6,16 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Fixed (stop ignored when the car is full, #112)
+- **A stop now works when the car is plugged in but not drawing** (status 2,
+  "Waiting for car demand", usually because it is full). The gateway treated
+  "not charging" as "already stopped" and dropped the command, so the charger
+  never paused and evcc kept repeating "charger out of sync". The stop now goes
+  through and the charger pauses. A stop to an already paused charger is still
+  skipped, because on a MAX it would resume charging.
+- The log no longer fills with "response map evicting" lines after MQTT
+  commands. They were harmless: stored replies that nothing reads.
+
 ### Fixed (charger replies running late, #109)
 - **Readings keep flowing when the charger's replies run late.** Some chargers
   get stuck sending every reply a few requests late (the reply to one request
