@@ -9,6 +9,7 @@
 #include "wb_poll_guard.h"
 #include "wb_copper_normalize.h"
 #include "wb_ble_err.h"   // bleErrName() — decode NimBLE codes to names (#161)
+#include "wb_start_stop.h"  // quick redundant start/stop check
 #include "wb_stop_guard.h"  // never send a stop to a non-charging session
 #include "wb_bapi_caps.h"  // skip periodic reads this charger doesn't support
 #include "wb_ceiling.h"    // the current ceiling, kept across reboots
@@ -375,9 +376,12 @@ void WallboxBLE::loop() {
                 if (resp.length() > 0) {
                     sharedResp = std::make_shared<String>(std::move(resp));
                 }
-                _storeResponse(req.reqId, sharedResp);
                 bool doWake = (req.replyMode == ReplyMode::WAKE_WAITER
                             || req.replyMode == ReplyMode::WAKE_AND_MQTT);
+                // Only a waiting caller ever reads a stored reply. Keeping the
+                // others (MQTT commands) just pushed useful ones out and logged
+                // a "response map evicting" line per command (#112).
+                if (doWake) _storeResponse(req.reqId, sharedResp);
                 bool doMqtt = (req.replyMode == ReplyMode::MQTT_PUBLISH
                             || req.replyMode == ReplyMode::WAKE_AND_MQTT);
                 if (doWake && req.waiter) {
@@ -2429,7 +2433,18 @@ bool WallboxBLE::startStopRedundant(bool wantStart) {
     // Plus USA fw) treat w_cha as a TOGGLE and flip the state the wrong way on a
     // redundant write. Skipping it makes start/stop idempotent for every surface
     // (HA switch, HomeKit, dashboard, MQTT). (#23)
-    return wantStart ? isCharging() : !isCharging();
+    // A stop at st 2 (session open, car full) is NOT redundant (#112).
+    return wb_start_stop::redundant(wantStart, isCharging(), _cachedStatusCode(),
+                                    isLegacyPulsar());
+}
+
+int WallboxBLE::_cachedStatusCode() {
+    String s; uint32_t seq;
+    copyCachedStatus(s, seq);
+    if (s.isEmpty()) return -1;
+    JsonDocument d;
+    if (deserializeJson(d, s) != DeserializationError::Ok) return -1;
+    return d["r"]["st"] | -1;
 }
 
 bool WallboxBLE::plugReminderActive(uint32_t leadMinutes) {
