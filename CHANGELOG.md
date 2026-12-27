@@ -6,6 +6,12 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Changed
+- **The dashboard's Energy Flow card says "Spare solar" when the car isn't
+  charging.** The number is the solar left over after the house, which is all
+  the charger's meter can see, so it can be 0 while the panels are generating.
+  While charging it still says "Solar", the solar going into the car.
+
 ### Fixed (stop ignored when the car is full, #112)
 - **A stop now works when the car is plugged in but not drawing** (status 2,
   "Waiting for car demand", usually because it is full). The gateway treated
