@@ -1,0 +1,208 @@
+<style>
+.wiz-wrap{max-width:520px;margin:0 auto;padding:8px 8px 24px}
+.wiz-progress{display:flex;gap:10px;justify-content:center;margin:14px 0 22px}
+.wiz-dot{width:30px;height:6px;border-radius:3px;background:var(--border);transition:background .2s}
+.wiz-dot.active{background:var(--primary)}
+.wiz-dot.done{background:var(--success)}
+.wiz-title{font-size:1.25em;font-weight:600;margin:0 0 4px}
+.wiz-help{color:var(--text2);font-size:.9em;margin:0 0 18px;line-height:1.45}
+.wiz-step{display:none}
+.wiz-step.active{display:block}
+.wiz-nav{display:flex;gap:10px;margin-top:22px;justify-content:flex-end;align-items:center;flex-wrap:wrap}
+.wiz-nav .btn{padding:11px 18px;font-size:.95em}
+.wiz-nav .spacer{flex:1}
+.wiz-skip{color:var(--text3);background:transparent;border:none;cursor:pointer;font-size:.88em;padding:11px 12px;text-decoration:underline}
+.wiz-skip:hover{color:var(--text2)}
+.wiz-section{margin-top:10px}
+.wiz-section label{display:block;color:var(--text2);font-size:.85em;margin:10px 0 4px}
+.wiz-section input,.wiz-section select{width:100%;padding:11px;background:var(--bg);border:1px solid var(--border);border-radius:8px;color:var(--text);font-size:1em;font-family:inherit;box-sizing:border-box}
+.wiz-section .row{display:grid;grid-template-columns:1fr 1fr;gap:10px}
+.wiz-banner{background:rgba(59,130,246,.08);border:1px solid rgba(59,130,246,.25);border-radius:8px;padding:10px 12px;color:#93c5fd;font-size:.85em;margin-bottom:14px;line-height:1.4}
+.wiz-warn{background:rgba(245,158,11,.10);border:1px solid rgba(245,158,11,.30);color:#f59e0b}
+.scan-result{padding:10px;border-radius:8px;border:1px solid var(--border);margin-bottom:6px;cursor:pointer;display:flex;justify-content:space-between;align-items:center;background:var(--bg)}
+.scan-result:hover{background:var(--elevated)}
+.scan-result.wb{border-color:var(--success);background:rgba(34,197,94,.04)}
+.scan-name{font-weight:600;color:var(--text)}
+.scan-addr{color:var(--text3);font-size:.78em;font-family:monospace}
+.scan-rssi{color:var(--text2);font-size:.85em;font-family:monospace}
+</style>
+<div class='wiz-wrap'>
+  <h1 style='text-align:center;margin:6px 0 2px;font-size:1.4em'>Wallbox BLE Gateway</h1>
+  <p style='text-align:center;color:var(--text3);margin:0;font-size:.85em'>Setup wizard</p>
+  <div class='wiz-progress'>
+    <div class='wiz-dot active' data-dot='0'></div>
+    <div class='wiz-dot' data-dot='1'></div>
+    <div class='wiz-dot' data-dot='2'></div>
+    <div class='wiz-dot' data-dot='3'></div>
+  </div>
+  <h2 class='wiz-title' id='wiz-step-title'>Step 1 of 4 - WiFi</h2>
+  <p class='wiz-help' id='wiz-step-help'>Required so your gateway can join your home network. Once connected, every other setting can be edited from the dashboard.</p>
+  <div id='wiz-fail' style='display:none;background:rgba(239,68,68,.10);border:1px solid rgba(239,68,68,.30);border-radius:10px;padding:12px 14px;margin-bottom:18px;color:#fca5a5;font-size:.88em;line-height:1.5'>
+    <div style='font-weight:600;color:#ef4444;margin-bottom:4px'>&#x26A0; Last attempt failed</div>
+    <div style='color:var(--text2);margin-bottom:6px'>Tried to join <b id='wiz-fail-ssid'></b> &mdash; <span id='wiz-fail-why'></span></div>
+    <div style='color:var(--text3);font-size:.78em'>Reason code <span id='wiz-fail-code'></span> &middot; this notice will clear automatically once the gateway joins a network successfully.</div>
+  </div>
+<!-- Fields are filled from window.WB_CFG (src/wb_form_page.cpp). Save stays
+     disabled until that worked, so a half-loaded page can't save blanks. -->
+<form id='wizForm' method='POST' action='/save'>
+<input type='hidden' name='csrf'>
+
+<div class='wiz-step active' data-step='0'>
+  <div class='wiz-section'>
+    <label>SSID</label>
+    <div style='display:flex;gap:8px;align-items:stretch'>
+      <input id='wifi_ssid' name='wifi_ssid' placeholder='Type or scan' style='flex:1;margin:0'>
+      <button type='button' id='wifiScanBtn' class='btn btn-outline' style='width:80px;padding:0;margin:0' onclick='scanWifi()'>Scan</button>
+    </div>
+    <div id='wifi-results' style='display:none;background:var(--elevated);border-radius:8px;padding:6px;margin-top:6px;max-height:200px;overflow-y:auto'></div>
+    <label>Password</label>
+    <input type='password' name='wifi_pass' placeholder='' autocomplete='off'>
+  </div>
+</div>
+
+<div class='wiz-step' data-step='1'>
+  <div class='wiz-banner'>
+    Skip this step if you don't use Home Assistant or if you'll set up MQTT later from the dashboard.
+  </div>
+  <div class='wiz-section'>
+    <label>Broker host / IP</label>
+    <input name='mqtt_host' placeholder='192.168.x.x or homeassistant.local'>
+    <div class='row'>
+      <div><label>Port</label><input name='mqtt_port' type='number'></div>
+      <div><label>Client ID</label><input name='mqtt_cid'></div>
+    </div>
+    <label>Username (optional)</label>
+    <input name='mqtt_user' placeholder='Leave blank for anonymous brokers'>
+    <label>Password (optional)</label>
+    <input type='password' name='mqtt_pass' placeholder='' autocomplete='off'>
+  </div>
+</div>
+
+<div class='wiz-step' data-step='2'>
+  <div class='wiz-banner'>
+    Tap Scan to find your charger by Bluetooth, or type its MAC address manually. The gateway auto-detects whether your charger uses the single-char (MAX) or dual-char (Plus / Copper SB / Quasar) protocol on first connect.
+  </div>
+  <div class='wiz-section'>
+    <button type='button' id='scanBtn' class='btn btn-outline' style='margin-bottom:10px;width:100%' onclick='startScan()'>Scan for Chargers</button>
+    <div id='scanResults' style='margin-bottom:10px'></div>
+    <label>BLE Address</label>
+    <input id='ble_addr' name='ble_addr' placeholder='6C:1D:EB:30:98:08 (with or without colons)' onchange='formatMAC(this)'>
+    <label>Charger model</label>
+    <select name='chg_model'>
+      <option value='max'>Auto-detect / Pulsar MAX</option>
+      <option value='plus'>Pulsar Plus</option>
+      <option value='copper'>Copper SB (experimental)</option>
+      <option value='quasar'>Quasar (experimental)</option>
+      <option value='quasar2'>Quasar 2 / V2H (experimental)</option>
+    </select>
+    <p style='color:var(--text3);font-size:.78em;margin:6px 0 0'><b>Auto-detect</b> stores as MAX and lets the gateway switch to Plus protocol on first connect if the charger advertises the dual-char service (Pulsar MAX 6.11.26+).</p>
+    <label>Bluetooth Passcode (optional)</label>
+    <input name='ble_pin' placeholder='Leave blank unless the Wallbox app shows one'>
+    <p style='color:var(--text3);font-size:.78em;margin:6px 0 0'>For Pulsar Plus or Pulsar MAX firmware 6.11+ the Wallbox app shows an 8-digit Bluetooth Passcode under your charger's Settings. Copy it here.</p>
+  </div>
+</div>
+
+<div class='wiz-step' data-step='3'>
+  <div class='wiz-banner wiz-warn'>
+    Without a password, anyone on your local network can change your charger settings via this dashboard. Highly recommended to set one.
+  </div>
+  <div class='wiz-section'>
+    <label>Require login</label>
+    <select name='auth_en' id='auth_en' onchange='wizToggleAuth()'>
+      <option value='0'>No (open network)</option>
+      <option value='1'>Yes</option>
+    </select>
+    <div id='auth-fields' style='display:none;margin-top:10px'>
+      <label>Username</label>
+      <input name='auth_user' autocomplete='username'>
+      <label>Password</label>
+      <input type='password' name='auth_pass' id='auth_pass' placeholder='' autocomplete='new-password'>
+      <label>Confirm password</label>
+      <input type='password' id='auth_pass_confirm' autocomplete='new-password'>
+      <p style='color:var(--text3);font-size:.78em;margin:6px 0 0'>Lost the password? A factory reset clears it.</p>
+    </div>
+  </div>
+</div>
+
+<!-- Not in the wizard: carried forward so /save doesn't blank them. -->
+<input type='hidden' name='ble_svc'>
+<input type='hidden' name='ble_chr'>
+<input type='hidden' name='ble_txchr'>
+<input type='hidden' name='poll_status'>
+<input type='hidden' name='poll_rt'>
+<input type='hidden' name='rem_lead'>
+<input type='hidden' name='mains_v'>
+<input type='hidden' name='ha_prefix'>
+<input type='hidden' name='ha_devid'>
+
+<div class='wiz-nav'>
+  <button type='button' class='btn btn-outline' id='wiz-back' onclick='wizBack()' style='visibility:hidden'>&larr; Back</button>
+  <div class='spacer'></div>
+  <button type='button' class='wiz-skip' id='wiz-skip' onclick='wizNext()' style='display:none'>Skip</button>
+  <button type='button' class='btn btn-success' id='wiz-next' onclick='wizValidateAndNext()'>Next &rarr;</button>
+  <button type='submit' class='btn btn-success' id='wiz-save' style='display:none' disabled onclick='return wizFinalValidate()'>&#x1F4BE; Save &amp; Reboot</button>
+</div>
+</form>
+</div>
+<script>
+var _wizStep=0;
+var _titles=['Step 1 of 4 - WiFi','Step 2 of 4 - Home Assistant MQTT','Step 3 of 4 - Charger BLE','Step 4 of 4 - Web Security'];
+var _helps=[
+  'Required so your gateway can join your home network. Once connected, every other setting can be edited from the dashboard.',
+  'Optional. Skip if you don\'t use Home Assistant. The dashboard can be re-opened to configure this later.',
+  'Recommended. Without a paired charger the gateway can still serve the dashboard but cannot read or control your wallbox.',
+  'Recommended. Lock down dashboard access so a guest on your network cannot toggle the charger.'
+];
+function wizShow(n){
+  if(n<0||n>3)return;
+  document.querySelectorAll('.wiz-step').forEach(function(s,i){s.classList.toggle('active',i===n)});
+  document.querySelectorAll('.wiz-dot').forEach(function(d,i){d.classList.toggle('active',i===n);d.classList.toggle('done',i<n)});
+  document.getElementById('wiz-step-title').textContent=_titles[n];
+  document.getElementById('wiz-step-help').textContent=_helps[n];
+  document.getElementById('wiz-back').style.visibility=n>0?'visible':'hidden';
+  document.getElementById('wiz-skip').style.display=n>0&&n<3?'inline-block':'none';
+  document.getElementById('wiz-next').style.display=n<3?'inline-block':'none';
+  document.getElementById('wiz-save').style.display=n===3?'inline-block':'none';
+  _wizStep=n;
+  if(n===3)wizToggleAuth();
+  window.scrollTo(0,0);
+}
+function wizNext(){wizShow(_wizStep+1)}
+function wizBack(){wizShow(_wizStep-1)}
+function wizValidateAndNext(){
+  if(_wizStep===0){
+    var ssid=document.getElementById('wifi_ssid').value.trim();
+    if(!ssid){toast('SSID is required','error');return}
+  }
+  wizNext();
+}
+function wizFinalValidate(){
+  // password confirmation only if auth enabled and password non-empty
+  var en=document.getElementById('auth_en').value;
+  if(en==='1'){
+    var p1=document.getElementById('auth_pass').value;
+    var p2=document.getElementById('auth_pass_confirm').value;
+    if(p1!==p2){toast('Passwords do not match','error');return false}
+    if(!p1&&!document.getElementById('auth_pass').dataset.saved){if(!confirm('Login required but password is empty. Continue without a password?'))return false}
+  }
+  return true;
+}
+function wizToggleAuth(){
+  var en=document.getElementById('auth_en').value;
+  document.getElementById('auth-fields').style.display=en==='1'?'block':'none';
+}
+<!-- include web/fill_form.js -->
+try{
+  var c=window.WB_CFG;
+  fillForm(document.getElementById('wizForm'),c,true);
+  document.getElementById('auth_pass').dataset.saved=c.saved.auth_pass?'1':'';
+  if(c.fail){
+    document.getElementById('wiz-fail-ssid').textContent=c.fail.ssid||'(unknown)';
+    document.getElementById('wiz-fail-why').textContent=c.fail.why;
+    document.getElementById('wiz-fail-code').textContent=c.fail.code;
+    document.getElementById('wiz-fail').style.display='block';
+  }
+  document.getElementById('wiz-save').disabled=false;
+}catch(e){fillFailed(document.getElementById('wizForm'),e)}
+wizShow(0);
+</script>

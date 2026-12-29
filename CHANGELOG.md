@@ -18,6 +18,10 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   out of buffers and the gateway dropped off the network. The fixed part of the
   page is now sent compressed from flash and only your saved settings are built
   in RAM. Save stays disabled until the settings have loaded.
+- **The setup wizard is sent the same way.** It was a 27 KB page that needed a
+  30 KB free block, so a classic ESP32 could sit on "Gateway busy" instead of
+  opening it. It also no longer changes a "Custom" charger model to Pulsar MAX
+  when you save.
 - **The "Gateway busy" page now reloads by itself.** Its script never ran, so it
   sat there until you refreshed. It also waits until there is room for the whole
   page, so it can't reload in a loop.

@@ -35,9 +35,10 @@ PAGES = [
 ]
 
 # Bodies that live in their own HTML file: (file, output header, C++ var prefix).
-# HTML comments are dropped.
+# "<!-- include <file> -->" pulls in a shared file. Other HTML comments are dropped.
 FILES = [
     ("web/config_body.html", "include/_gen_config_body_gz.h", "CONFIG"),
+    ("web/setup_body.html",  "include/_gen_setup_body_gz.h",  "SETUP"),
 ]
 
 
@@ -93,6 +94,8 @@ def main():
                   header_path, prefix)
     for path, header_path, prefix in FILES:
         text = Path(path).read_text(encoding="utf-8")
+        text = re.sub(r"<!-- include (\S+) -->\n",
+                      lambda m: Path(m.group(1)).read_text(encoding="utf-8"), text)
         text = re.sub(r"<!--.*?-->\n?", "", text, flags=re.DOTALL)
         _gen_page(text, path, header_path, prefix)
 

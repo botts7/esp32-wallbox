@@ -18,7 +18,7 @@
 </div>
 
 <!-- Fields are filled by cfgFill() from window.WB_CFG (see
-     src/wb_config_page.cpp). Save stays disabled until that worked, so a
+     src/wb_form_page.cpp). Save stays disabled until that worked, so a
      half-loaded page can never save blank settings. -->
 <form id='cfg-form' method='POST' action='/save'>
 <input type='hidden' name='csrf' value=''>
@@ -140,28 +140,14 @@ function cfgTab(n){
   document.querySelectorAll('.cfg-panel').forEach(function(p,i){p.classList.toggle('active',i===n)});
   try{localStorage.setItem('wb-cfg-tab',String(n))}catch(e){}
 }
+<!-- include web/fill_form.js -->
 function cfgFill(c){
-  var f=document.getElementById('cfg-form');
-  Object.keys(c.v).forEach(function(k){
-    var el=f.elements[k],v=String(c.v[k]);
-    if(!el)throw new Error('no field '+k);
-    if(el.tagName==='SELECT'&&!Array.prototype.some.call(el.options,function(o){return o.value===v})){
-      // Keep a value set through the API that isn't in the list.
-      el.add(new Option(v+(k==='mains_v'?' V':'')+' \u2014 custom',v));
-    }
-    el.value=v;
-  });
-  Object.keys(c.saved).forEach(function(k){
-    var on=c.saved[k],box=document.querySelector("[data-clear='"+k+"']");
-    if(on)f.elements[k].placeholder='Saved. Leave blank to keep it';
-    else if(box)box.remove();
-  });
+  fillForm(document.getElementById('cfg-form'),c);
   document.getElementById('cfg-nopw').style.display=(c.v.auth_en==='1'&&c.saved.auth_pass)?'none':'';
   document.getElementById('cfg-net').textContent=c.net;
   document.getElementById('cfg-net-dot').classList.add(c.netOk?'dot-green':'dot-red');
   document.getElementById('cfg-ble').textContent=c.ble;
   document.getElementById('cfg-ble-dot').classList.add(c.bleOk?'dot-green':'dot-yellow');
-  f.elements.csrf.value=window.WB_CSRF;
   document.getElementById('cfg-save').disabled=false;
 }
 function doRestore(){
@@ -189,10 +175,6 @@ function cfgReset(){
     f.appendChild(i);document.body.appendChild(f);f.submit();
   });
 }
-try{cfgFill(window.WB_CFG)}catch(e){
-  var er=document.createElement('p');er.style.color='var(--danger)';
-  er.textContent='Could not load the saved settings ('+(e.message||e)+'). Reload the page before saving.';
-  document.getElementById('cfg-form').prepend(er);
-}
+try{cfgFill(window.WB_CFG)}catch(e){fillFailed(document.getElementById('cfg-form'),e)}
 try{var n=parseInt(localStorage.getItem('wb-cfg-tab')||'0',10);if(n>=0&&n<5)cfgTab(n)}catch(e){}
 </script>
