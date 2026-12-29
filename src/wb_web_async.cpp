@@ -25,6 +25,7 @@
 #include "_gen_info_body_gz.h"      // pre-gzipped /info body (v3.1 #103)
 #include "_gen_dashboard_body_gz.h" // pre-gzipped "/" dashboard body (v3.1 #103)
 #include "wb_config_page.h"        // /config shell + pre-gzipped body (#102)
+#include "wb_setup_page.h"         // /setup shell + pre-gzipped body (#102)
 #include "_gen_sessions_body_gz.h"  // pre-gzipped /sessions body (v3.1 #103)
 #include "wb_health.h"     // OTA admission guard (step I)
 #include "wb_ws.h"         // AsyncWebSocket handler (#82 migration)
@@ -74,7 +75,6 @@ String wb_buildDiagRuntimeJson();
 String wb_buildBootHistoryJson();
 // HTML-page builders extracted from the sync handlers in wb_web.cpp.
 String wb_buildDashboardPage();
-String wb_buildSetupPage();
 String wb_buildInfoPage();
 String wb_buildSessionsPage();
 String wb_buildOtaBody();      // /ota without head/foot (#102)
@@ -1016,9 +1016,18 @@ static void _registerHtmlPages() {
     // the sync server uses in AP mode; here in STA it's available for
     // users who want to re-run a guided setup (after a factory reset
     // dance, or to update creds without diving into /config's tabs).
+    _async.on("/setup/body.gz", HTTP_GET, [](AsyncWebServerRequest* req) {
+        // MUST register before /setup (prefix match).
+        AsyncWebServerResponse* res = req->beginResponse(200, "text/html",
+            wb_setup_page::bodyGz(), wb_setup_page::bodyGzLen());
+        res->addHeader("Content-Encoding", "gzip");
+        res->addHeader("Cache-Control", "no-store");
+        req->send(res);
+    });
     _async.on("/setup", HTTP_GET, [](AsyncWebServerRequest* req) {
-        if (!_checkHeapHeadroom(req, 30000)) return;
-        _sendHtmlPage(req, wb_buildSetupPage());
+        if (!_checkHeapHeadroom(req, 14000)) return;
+        _sendHtmlParts(req, wb_htmlHead("Setup"), wb_setup_page::shell(),
+                       wb_htmlFoot("/setup"));
     });
 
     // GET /info/body.gz — pre-gzipped /info body (v3.1 #103). PROGMEM, no
