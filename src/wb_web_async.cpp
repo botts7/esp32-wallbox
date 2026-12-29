@@ -24,6 +24,7 @@
 #include "_gen_settings_body_gz.h"  // pre-gzipped /settings body (task #75)
 #include "_gen_info_body_gz.h"      // pre-gzipped /info body (v3.1 #103)
 #include "_gen_dashboard_body_gz.h" // pre-gzipped "/" dashboard body (v3.1 #103)
+#include "wb_config_page.h"        // /config shell + pre-gzipped body (#102)
 #include "_gen_sessions_body_gz.h"  // pre-gzipped /sessions body (v3.1 #103)
 #include "wb_health.h"     // OTA admission guard (step I)
 #include "wb_ws.h"         // AsyncWebSocket handler (#82 migration)
@@ -73,7 +74,6 @@ String wb_buildDiagRuntimeJson();
 String wb_buildBootHistoryJson();
 // HTML-page builders extracted from the sync handlers in wb_web.cpp.
 String wb_buildDashboardPage();
-String wb_buildConfigBody();   // /config without head/foot (#102)
 String wb_buildSetupPage();
 String wb_buildInfoPage();
 String wb_buildSessionsPage();
@@ -137,6 +137,10 @@ static AsyncWebServer _async(80);
 // needs. Surfaces progress (current vs needed kB) so the user sees
 // it actually working. All-static so the page itself never touches
 // the heap. The "need" query-param is set by the guard.
+//
+// No // comments inside the script: these lines are joined without newlines,
+// so one would comment out everything after it. That is what happened from 3.0
+// to 3.2.25-rc.3, and the page never reloaded (#102).
 static const char HEAP_BUSY_HTML[] PROGMEM =
 "<!DOCTYPE html><html><head><meta charset='utf-8'>"
 "<meta name='viewport' content='width=device-width,initial-scale=1'>"
@@ -159,10 +163,6 @@ static const char HEAP_BUSY_HTML[] PROGMEM =
 "<p>Loading… will continue automatically.</p>"
 "<p class='meter' id='m'>Checking memory&hellip;</p>"
 "</div><script>"
-"// Poll /api/health and reload only when the gateway has the"
-"// contiguous heap block needed for the page that was 503'd. 40 KB"
-"// is the worst-case (/info); smaller pages will succeed sooner"
-"// from the server side once heap recovers."
 "var need=40000;"
 "var target=location.href;"
 "var tries=0;"
@@ -178,11 +178,9 @@ static const char HEAP_BUSY_HTML[] PROGMEM =
 "setTimeout(tick,800);"
 "</script></body></html>";
 
-static bool _checkHeapHeadroom(AsyncWebServerRequest* req, size_t need) {
-    size_t largest = heap_caps_get_largest_free_block(MALLOC_CAP_8BIT);
-    if (largest >= need) return true;
-    Log.printf("[Web] heap pressure: largest=%u needed=%u — 503 %s\n",
-               (unsigned)largest, (unsigned)need, req->url().c_str());
+// Answer with the "Gateway busy" page, which reloads once the gateway has a free
+// block of `need` bytes.
+static void _sendBusyPage(AsyncWebServerRequest* req, size_t need) {
     // Redirect to the same path with ?need=N so the busy page knows
     // both where to come back to and what threshold to wait for.
     // 303 keeps the URL semantically idempotent and prevents browsers
@@ -198,6 +196,14 @@ static bool _checkHeapHeadroom(AsyncWebServerRequest* req, size_t need) {
               (const uint8_t*)HEAP_BUSY_HTML, strlen_P(HEAP_BUSY_HTML));
     res->addHeader("Retry-After", "3");
     req->send(res);
+}
+
+static bool _checkHeapHeadroom(AsyncWebServerRequest* req, size_t need) {
+    size_t largest = heap_caps_get_largest_free_block(MALLOC_CAP_8BIT);
+    if (largest >= need) return true;
+    Log.printf("[Web] heap pressure: largest=%u needed=%u — 503 %s\n",
+               (unsigned)largest, (unsigned)need, req->url().c_str());
+    _sendBusyPage(req, need);
     return false;
 }
 
@@ -272,10 +278,18 @@ static const size_t _SEND_START_NEED = (size_t)CONFIG_LWIP_TCP_MSS * 2 + 1536;
 static bool _canStartSend(AsyncWebServerRequest* req, String* parts[], int n) {
     if (heap_caps_get_largest_free_block(MALLOC_CAP_8BIT) >= _SEND_START_NEED) return true;
     size_t built = 0;
-    for (int i = 0; i < n; i++) { built += parts[i]->length(); *parts[i] = String(); }
+    for (int i = 0; i < n; i++) {
+        built += parts[i]->length();
+        // Move it out so it is freed here. Assigning String() would keep the
+        // buffer: this core copies a short string into the existing one.
+        String drop(std::move(*parts[i]));
+    }
     Log.printf("[Web] page built (%u B) but no %u B block left to send it: busy %s\n",
                (unsigned)built, (unsigned)_SEND_START_NEED, req->url().c_str());
-    _checkHeapHeadroom(req, _SEND_START_NEED);
+    // Wait for room to build the page again plus the send buffer, or the reload
+    // would land straight back here. Sent even if freeing the page already made
+    // room: this request still needs an answer.
+    _sendBusyPage(req, built + _SEND_START_NEED);
     return false;
 }
 
@@ -806,8 +820,11 @@ static void _registerStaticAndPostRoutes() {
     // Cache-Control header as the sync handler (immutable / 1 year
     // — URL carries ?v=<buildVer> as the cache-bust signal).
     _async.on("/style.css", HTTP_GET, [](AsyncWebServerRequest* req) {
-        AsyncWebServerResponse* res = req->beginResponse(200,
-            "text/css", ::wb_getStyleCssLiteral());
+        // Pointer + length sends straight from flash; the const char* overload
+        // copies the whole file into RAM first (#102).
+        const char* text = ::wb_getStyleCssLiteral();
+        AsyncWebServerResponse* res = req->beginResponse(200, "text/css",
+            (const uint8_t*)text, strlen(text));
         res->addHeader("Cache-Control",
             "public, max-age=31536000, immutable");
         req->send(res);
@@ -817,8 +834,11 @@ static void _registerStaticAndPostRoutes() {
     // /style.css; was a missed migration in step C that surfaced
     // only after step J flipped async onto port 80.
     _async.on("/app.js", HTTP_GET, [](AsyncWebServerRequest* req) {
-        AsyncWebServerResponse* res = req->beginResponse(200,
-            "application/javascript", ::wb_getAppJsLiteral());
+        // Pointer + length sends straight from flash; the const char* overload
+        // copies the whole file into RAM first (#102).
+        const char* text = ::wb_getAppJsLiteral();
+        AsyncWebServerResponse* res = req->beginResponse(200, "application/javascript",
+            (const uint8_t*)text, strlen(text));
         res->addHeader("Cache-Control",
             "public, max-age=31536000, immutable");
         req->send(res);
@@ -976,13 +996,19 @@ static void _registerHtmlPages() {
     // GET /config — config UI. No auth gate on the page itself
     // (matches sync behavior — the config page is the entry point
     // for setting up auth in the first place).
-    // #102: sent as head / body / foot Strings. The largest single block is
-    // now the ~16 KB body reserve (was a 24 KB page reserve, plus a ~10 KB head
-    // copy alive at the same time, plus a realloc once the page outgrew 24 KB).
+    // #102: head / shell / foot built in RAM (~13 KB, was ~25 KB); the fixed
+    // body comes from flash below.
+    _async.on("/config/body.gz", HTTP_GET, [](AsyncWebServerRequest* req) {
+        // MUST register before /config (prefix match). No auth, like /config.
+        AsyncWebServerResponse* res = req->beginResponse(200, "text/html",
+            wb_config_page::bodyGz(), wb_config_page::bodyGzLen());
+        res->addHeader("Content-Encoding", "gzip");
+        res->addHeader("Cache-Control", "no-store");
+        req->send(res);
+    });
     _async.on("/config", HTTP_GET, [](AsyncWebServerRequest* req) {
-        if (!_checkHeapHeadroom(req, 18000)) return;
-        String body = wb_buildConfigBody();
-        _sendHtmlParts(req, wb_htmlHead("Config"), std::move(body),
+        if (!_checkHeapHeadroom(req, 14000)) return;
+        _sendHtmlParts(req, wb_htmlHead("Config"), wb_config_page::shell(),
                        wb_htmlFoot("/config"));
     });
 

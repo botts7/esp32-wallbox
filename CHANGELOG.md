@@ -12,6 +12,18 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   the charger's meter can see, so it can be 0 while the panels are generating.
   While charging it still says "Solar", the solar going into the car.
 
+### Fixed (opening /config on a classic ESP32, #102)
+- **The Config page needs about 14 KB less memory.** It was built as one 25 KB
+  page in RAM, which on a classic ESP32 is nearly all that is free, so WiFi ran
+  out of buffers and the gateway dropped off the network. The fixed part of the
+  page is now sent compressed from flash and only your saved settings are built
+  in RAM. Save stays disabled until the settings have loaded.
+- **The "Gateway busy" page now reloads by itself.** Its script never ran, so it
+  sat there until you refreshed. It also waits until there is room for the whole
+  page, so it can't reload in a loop.
+- The shared script and stylesheet are sent straight from flash instead of being
+  copied into RAM first.
+
 ### Fixed (stop ignored when the car is full, #112)
 - **A stop now works when the car is plugged in but not drawing** (status 2,
   "Waiting for car demand", usually because it is full). The gateway treated

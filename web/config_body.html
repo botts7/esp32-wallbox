@@ -1,0 +1,198 @@
+<h1>&#x1F527; Configuration</h1>
+<div class='status-bar'><span class='status-item'><span id='cfg-net-dot' class='status-dot'></span><span id='cfg-net'></span></span><span class='status-item'><span id='cfg-ble-dot' class='status-dot'></span>BLE: <span id='cfg-ble'></span></span></div>
+<style>
+.cfg-tabs{display:flex;gap:0;border-bottom:2px solid var(--border);margin:14px 0 0;overflow-x:auto;-webkit-overflow-scrolling:touch;scrollbar-width:none}
+.cfg-tabs::-webkit-scrollbar{display:none}
+.cfg-tab{flex:0 0 auto;padding:10px 14px;color:var(--text2);background:transparent;border:none;border-bottom:2px solid transparent;margin-bottom:-2px;cursor:pointer;font-size:.92em;font-family:inherit;white-space:nowrap;transition:color .15s,border-color .15s}
+.cfg-tab.active{color:var(--primary);border-bottom-color:var(--primary);font-weight:600}
+.cfg-tab:hover:not(.active){color:var(--text)}
+.cfg-panel{display:none;padding-top:16px}
+.cfg-panel.active{display:block}
+</style>
+<div class='cfg-tabs'>
+  <button type='button' class='cfg-tab active' data-panel='0' onclick='cfgTab(0)'>&#x1F4F6; WiFi</button>
+  <button type='button' class='cfg-tab' data-panel='1' onclick='cfgTab(1)'>&#x1F3E0; MQTT</button>
+  <button type='button' class='cfg-tab' data-panel='2' onclick='cfgTab(2)'>&#x1F50B; Charger BLE</button>
+  <button type='button' class='cfg-tab' data-panel='3' onclick='cfgTab(3)'>&#x1F512; Security</button>
+  <button type='button' class='cfg-tab' data-panel='4' onclick='cfgTab(4)'>&#x2699; Advanced</button>
+</div>
+
+<!-- Fields are filled by cfgFill() from window.WB_CFG (see
+     src/wb_config_page.cpp). Save stays disabled until that worked, so a
+     half-loaded page can never save blank settings. -->
+<form id='cfg-form' method='POST' action='/save'>
+<input type='hidden' name='csrf' value=''>
+
+<div class='cfg-panel active' data-panel='0'><div class='card'>
+<label>SSID</label><div style='display:flex;gap:8px;align-items:stretch'>
+<input id='wifi_ssid' name='wifi_ssid' placeholder='Type SSID or scan' style='flex:1;margin:0'>
+<button type='button' id='wifiScanBtn' class='btn btn-outline' style='width:80px;padding:0;margin:0' onclick='scanWifi()'>Scan</button></div>
+<div id='wifi-results' style='display:none;background:var(--elevated);border-radius:8px;padding:6px;margin-top:-6px;margin-bottom:14px;max-height:200px;overflow-y:auto'></div>
+<label>Password</label><input type='password' name='wifi_pass' placeholder='' autocomplete='off'>
+</div></div>
+
+<div class='cfg-panel' data-panel='1'><div class='card'>
+<label>Host</label><input name='mqtt_host' placeholder='homeassistant.local'>
+<div class='row'><div><label>Port</label><input name='mqtt_port' type='number'></div>
+<div><label>Client ID</label><input name='mqtt_cid'></div></div>
+<label>Username</label><input name='mqtt_user' placeholder='optional'>
+<label>Password</label><input type='password' name='mqtt_pass' placeholder='optional' autocomplete='off'>
+<label data-clear='mqtt_pass' style='font-weight:400'><input type='checkbox' name='mqtt_pass_clear' value='1' style='width:auto;margin-right:6px'>Remove the saved password</label>
+</div></div>
+
+<div class='cfg-panel' data-panel='2'><div class='card'>
+<button type='button' id='scanBtn' class='btn btn-outline' style='margin-bottom:12px' onclick='startScan()'>Scan for Chargers</button>
+<div id='scanResults'></div>
+<label>BLE Address</label><input id='ble_addr' name='ble_addr' placeholder='6C1DEB309808' onchange='formatMAC(this)'>
+<p class='help'>With or without colons</p>
+<label>Bluetooth Passcode <span style='color:var(--text3);font-weight:400'>(also called "BLE PIN")</span></label><input name='ble_pin' placeholder='Leave blank if your firmware has no passcode'>
+<label data-clear='ble_pin' style='font-weight:400'><input type='checkbox' name='ble_pin_clear' value='1' style='width:auto;margin-right:6px'>Remove the saved passcode</label>
+<p class='help'>For Pulsar Plus / newer Pulsar MAX firmware (6.11+): open the Wallbox app, go to your charger &rarr; Settings, and look for <b>Bluetooth Passcode</b>. Copy that 8-digit code here. On older firmware leave blank.</p>
+</div></div>
+
+<div class='cfg-panel' data-panel='3'><div class='card'>
+<div id='cfg-nopw' style='display:none;background:rgba(245,158,11,.10);border:1px solid rgba(245,158,11,.30);border-radius:8px;padding:10px;margin-bottom:10px;font-size:.85em;color:#f59e0b'>&#x26A0; <b>No password set.</b> Anyone on your local network can control the charger via this UI. Set a password below (we'll enable auth automatically when you save).</div>
+<label>Enable Authentication</label>
+<select name='auth_en'><option value='0'>Disabled</option><option value='1'>Enabled</option></select>
+<div class='row'>
+<div><label>Username</label><input name='auth_user'></div>
+<div><label>Password <span style='color:var(--text3);font-weight:400'>(recommended)</span></label><input type='password' name='auth_pass' placeholder='Leave blank to skip - local network only' autocomplete='new-password'>
+<label data-clear='auth_pass' style='font-weight:400'><input type='checkbox' name='auth_pass_clear' value='1' style='width:auto;margin-right:6px'>Remove the saved password</label>
+</div>
+</div>
+<p class='help'>When enabled, all control actions and OTA require login. Dashboard viewing remains open. If you set a password and leave auth disabled, we'll enable it for you.</p>
+</div></div>
+
+<div class='cfg-panel' data-panel='4'><div class='card'>
+<label>Charger model</label><select name='chg_model'>
+<option value='max'>Pulsar MAX (single-char)</option>
+<option value='plus'>Pulsar Plus (dual-char)</option>
+<option value='copper'>Copper SB (Plus protocol &mdash; experimental)</option>
+<option value='quasar'>Quasar (Plus protocol &mdash; experimental)</option>
+<option value='quasar2'>Quasar 2 / V2H (Plus protocol &mdash; experimental)</option>
+<option value='custom'>Custom (set UUIDs below)</option>
+</select>
+<p class='help'>Picking <b>Pulsar Plus</b> auto-fills the Nordic UART UUIDs on save. Use <b>Custom</b> if you know better.</p>
+<label>Service UUID</label><input name='ble_svc' style='font-size:12px;font-family:monospace'>
+<label>Char UUID (write &mdash; also notify in single-char mode)</label><input name='ble_chr' style='font-size:12px;font-family:monospace'>
+<label>TX/Notify Char UUID (optional &mdash; leave blank for single-char Pulsar MAX)</label><input name='ble_txchr' placeholder='Required for Pulsar Plus' style='font-size:12px;font-family:monospace'>
+<div class='row'><div><label>Status Poll (ms)</label><input name='poll_status' type='number'></div>
+<div><label>Realtime Poll (ms)</label><input name='poll_rt' type='number'></div></div>
+<div class='row'><div><label>Charge Reminder Lead (min)</label><input name='rem_lead' type='number' min='0' max='1440'><p class='help' style='margin:4px 0 0'>Minutes before a scheduled charge to flag "not plugged in". 0 disables.</p></div><div></div></div>
+<!-- Mains voltage: used to derive charge power from phase currents on the
+     original / Zentri Pulsar, which doesn't report power directly (#12). -->
+<label>Mains Voltage</label><select name='mains_v'>
+<option value='230'>230 V &mdash; UK / EU / Australia / Asia</option>
+<option value='240'>240 V &mdash; North America (Level 2)</option>
+<option value='208'>208 V &mdash; North America (3-phase)</option>
+<option value='200'>200 V &mdash; Japan</option>
+<option value='120'>120 V &mdash; North America (Level 1)</option>
+<option value='127'>127 V &mdash; Latin America</option>
+</select>
+<p class='help'>Used only when the charger doesn't report power directly (original Pulsar). Ignored if a Power Meter accessory is fitted &mdash; its measured voltage is used instead.</p>
+<div class='row'><div><label>Charge Control Owner</label><select name='ctrl_owner'>
+<option value='wallbox_schedule'>Wallbox native schedule</option>
+<option value='integration'>Home Assistant Integration</option>
+<option value='addon'>Home Assistant Add-on</option>
+<option value='none'>None (manual / plug-in only)</option>
+</select><p class='help' style='margin:4px 0 0'>Who decides when to charge. The chosen one controls; the others stand down. Manual always works.</p></div><div></div></div>
+<div class='row'><div><label>HA Prefix</label><input name='ha_prefix'></div>
+<div><label>Device ID</label><input name='ha_devid'></div></div>
+<!-- Turn off when driving HA via the integration, to avoid duplicate entities.
+     Off clears the retained configs so HA removes the MQTT entities. -->
+<div class='row'><div><label>HA MQTT Discovery</label><select name='ha_disc'>
+<option value='1'>On &mdash; create HA entities via MQTT</option>
+<option value='0'>Off &mdash; I use the HACS Integration</option>
+</select><p class='help' style='margin:4px 0 0'>Turn <b>Off</b> if you add the charger to HA with the HACS Integration instead &mdash; avoids duplicate entities. Off removes the MQTT entities from HA.</p></div><div></div></div>
+<h3 style='margin:18px 0 6px;font-size:1em'>&#x1F6E1; Heartbeat Failsafe</h3>
+<div class='row'><div><label>Failsafe</label><select name='fs_en'>
+<option value='0'>Off</option>
+<option value='1'>On &mdash; lower the current when the heartbeat stops</option>
+</select></div>
+<div><label>Trip on HA offline</label><select name='fs_haoff'>
+<option value='0'>No</option>
+<option value='1'>Yes &mdash; also on every clean HA restart</option>
+</select></div></div>
+<div class='row'><div><label>Heartbeat timeout (s)</label><input type='number' name='fs_to' min='60' max='3600'></div>
+<div><label>Failsafe current (A)</label><input type='number' name='fs_amp' min='6' max='32'></div></div>
+<p class='help' style='margin:4px 0 0'>No heartbeat (MQTT <code>&lt;base&gt;/cmd/heartbeat</code> or <code>POST /api/heartbeat</code>) within the timeout: the charger is lowered to the failsafe current until the next one. See docs/HOME_ASSISTANT.md.</p>
+</div></div>
+
+<button type='submit' id='cfg-save' class='btn btn-success' style='margin-top:12px' disabled>&#x1F4BE; Save &amp; Reboot</button></form>
+<a href='/ota' class='btn btn-outline' style='margin-top:10px'>&#x1F4E6; Firmware Update</a> <a href='/setup' class='btn btn-outline' style='margin-top:10px;margin-left:6px'>&#x1F9ED; Run setup wizard</a>
+
+<!-- Passwords/PINs are masked in the export, so it is safe to share. Restore
+     keeps the saved secrets when a field is "***" in the upload. -->
+<div class='card' style='margin-top:14px'><div class='card-header'><span class='card-icon'>&#x1F4BE;</span><h2>Backup &amp; Restore</h2></div>
+<p class='help' style='margin-bottom:10px'>Download saves the current config as JSON (passwords masked). Restore applies a previously saved config and reboots.</p>
+<a href='/api/config/export' download='wallbox-config.json' class='btn btn-outline' style='margin-right:8px;text-decoration:none'>&#x2B07; Download config</a>
+<label style='margin-top:14px'>Restore from file</label>
+<input type='file' id='cfg-file' accept='.json,application/json' style='margin-bottom:10px'>
+<button type='button' class='btn btn-outline' onclick='doRestore()'>&#x2B06; Restore &amp; Reboot</button>
+<p id='restore-status' style='font-size:.82em;color:var(--text3);margin-top:8px'></p>
+</div>
+<button type='button' class='btn btn-outline' style='margin-top:10px' onclick='cfgReboot()'>&#x21BB; Reboot Gateway</button>
+<button type='button' class='btn btn-danger' style='margin-top:10px' onclick='cfgReset()'>&#x1F5D1; Factory Reset</button>
+
+<script>
+function cfgTab(n){
+  document.querySelectorAll('.cfg-tab').forEach(function(t,i){t.classList.toggle('active',i===n)});
+  document.querySelectorAll('.cfg-panel').forEach(function(p,i){p.classList.toggle('active',i===n)});
+  try{localStorage.setItem('wb-cfg-tab',String(n))}catch(e){}
+}
+function cfgFill(c){
+  var f=document.getElementById('cfg-form');
+  Object.keys(c.v).forEach(function(k){
+    var el=f.elements[k],v=String(c.v[k]);
+    if(!el)throw new Error('no field '+k);
+    if(el.tagName==='SELECT'&&!Array.prototype.some.call(el.options,function(o){return o.value===v})){
+      // Keep a value set through the API that isn't in the list.
+      el.add(new Option(v+(k==='mains_v'?' V':'')+' \u2014 custom',v));
+    }
+    el.value=v;
+  });
+  Object.keys(c.saved).forEach(function(k){
+    var on=c.saved[k],box=document.querySelector("[data-clear='"+k+"']");
+    if(on)f.elements[k].placeholder='Saved. Leave blank to keep it';
+    else if(box)box.remove();
+  });
+  document.getElementById('cfg-nopw').style.display=(c.v.auth_en==='1'&&c.saved.auth_pass)?'none':'';
+  document.getElementById('cfg-net').textContent=c.net;
+  document.getElementById('cfg-net-dot').classList.add(c.netOk?'dot-green':'dot-red');
+  document.getElementById('cfg-ble').textContent=c.ble;
+  document.getElementById('cfg-ble-dot').classList.add(c.bleOk?'dot-green':'dot-yellow');
+  f.elements.csrf.value=window.WB_CSRF;
+  document.getElementById('cfg-save').disabled=false;
+}
+function doRestore(){
+  var f=document.getElementById('cfg-file').files[0],st=document.getElementById('restore-status');
+  function say(t,c){st.textContent=t;st.style.color='var(--'+c+')'}
+  if(!f){say('Pick a file first.','warning');return}
+  var r=new FileReader();
+  r.onload=function(){
+    fetch('/api/config/import?csrf='+window.WB_CSRF,{method:'POST',headers:{'Content-Type':'application/json'},body:r.result})
+      .then(function(x){return x.json()})
+      .then(function(d){if(d.ok)say('Imported \u2014 rebooting...','success');else say('Failed: '+(d.error||'unknown'),'danger')})
+      .catch(function(e){say('Error: '+e,'danger')});
+  };
+  r.readAsText(f);
+}
+function cfgReboot(){
+  confirm2('Reboot the gateway? Config is preserved.',function(){
+    fetch('/api/reboot?csrf='+window.WB_CSRF,{method:'POST'}).then(function(){location.href='/logs'}).catch(function(){});
+  });
+}
+function cfgReset(){
+  confirm2('Erase all settings and reboot into setup mode?',function(){
+    var f=document.createElement('form');f.method='POST';f.action='/reset';
+    var i=document.createElement('input');i.type='hidden';i.name='csrf';i.value=window.WB_CSRF;
+    f.appendChild(i);document.body.appendChild(f);f.submit();
+  });
+}
+try{cfgFill(window.WB_CFG)}catch(e){
+  var er=document.createElement('p');er.style.color='var(--danger)';
+  er.textContent='Could not load the saved settings ('+(e.message||e)+'). Reload the page before saving.';
+  document.getElementById('cfg-form').prepend(er);
+}
+try{var n=parseInt(localStorage.getItem('wb-cfg-tab')||'0',10);if(n>=0&&n<5)cfgTab(n)}catch(e){}
+</script>

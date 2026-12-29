@@ -18,6 +18,7 @@
 #include "_gen_settings_body_gz.h"  // build-time gzipped /settings body (task #75)
 #include "_gen_info_body_gz.h"      // build-time gzipped /info body (v3.1 #103)
 #include "_gen_dashboard_body_gz.h" // build-time gzipped "/" dashboard body (v3.1 #103)
+#include "wb_config_page.h"        // /config shell + pre-gzipped body (#102)
 #include "_gen_sessions_body_gz.h"  // build-time gzipped /sessions body (v3.1 #103)
 #include "bapi.h"
 #include <WiFi.h>
@@ -3009,230 +3010,12 @@ static void handleSetup() {
     http.send(200, "text/html", wb_buildSetupPage());
 }
 
-// /config body only, without htmlHead/htmlFoot (#102). The async server sends
-// head, body and foot as three separate Strings, so the page never needs one
-// ~24 KB contiguous block (it outgrew its old 24000 reserve, so the final
-// appends also needed a realloc to a second ~24 KB block) and the ~10 KB head
-// is no longer copied into the page while its own String is still alive.
-// ~12 KB on 3.2.25; reserve leaves room for later additions.
-String wb_buildConfigBody() {
-    const WBConfig& cfg = configMgr.get();
-    String page;
-    page.reserve(16000);
-
-    page += "<h1>&#x1F527; Configuration</h1>";
-
-    bool netOk = wb_net::isConnected();
-    bool bleOk = wallboxBLE.isConnected();
-    page += "<div class='status-bar'>";
-    page += "<span class='status-item'><span class='status-dot " + String(netOk ? "dot-green" : "dot-red") + "'></span>" + (netOk ? wb_net::localIP().toString() : String(wb_net::isWired() ? "No link" : "No WiFi")) + "</span>";
-    page += "<span class='status-item'><span class='status-dot " + String(bleOk ? "dot-green" : "dot-yellow") + "'></span>BLE: " + String(wallboxBLE.stateStr()) + "</span>";
-    page += "</div>";
-
-    // Tab styles: mirrors /settings page idiom — overflow-x scroll on
-    // narrow viewports, sticky underline on the active tab.
-    page += R"HTML(
-<style>
-.cfg-tabs{display:flex;gap:0;border-bottom:2px solid var(--border);margin:14px 0 0;overflow-x:auto;-webkit-overflow-scrolling:touch;scrollbar-width:none}
-.cfg-tabs::-webkit-scrollbar{display:none}
-.cfg-tab{flex:0 0 auto;padding:10px 14px;color:var(--text2);background:transparent;border:none;border-bottom:2px solid transparent;margin-bottom:-2px;cursor:pointer;font-size:.92em;font-family:inherit;white-space:nowrap;transition:color .15s,border-color .15s}
-.cfg-tab.active{color:var(--primary);border-bottom-color:var(--primary);font-weight:600}
-.cfg-tab:hover:not(.active){color:var(--text)}
-.cfg-panel{display:none;padding-top:16px}
-.cfg-panel.active{display:block}
-</style>
-<div class='cfg-tabs'>
-  <button type='button' class='cfg-tab active' data-panel='0' onclick='cfgTab(0)'>&#x1F4F6; WiFi</button>
-  <button type='button' class='cfg-tab' data-panel='1' onclick='cfgTab(1)'>&#x1F3E0; MQTT</button>
-  <button type='button' class='cfg-tab' data-panel='2' onclick='cfgTab(2)'>&#x1F50B; Charger BLE</button>
-  <button type='button' class='cfg-tab' data-panel='3' onclick='cfgTab(3)'>&#x1F512; Security</button>
-  <button type='button' class='cfg-tab' data-panel='4' onclick='cfgTab(4)'>&#x2699; Advanced</button>
-</div>
-)HTML";
-
-    ensureCsrfToken();
-    page += "<form method='POST' action='/save'>";
-    page += "<input type='hidden' name='csrf' value='" + csrfToken + "'>";
-
-    // ---------- Panel 0: WiFi ----------
-    page += "<div class='cfg-panel active' data-panel='0'><div class='card'>";
-    page += "<label>SSID</label><div style='display:flex;gap:8px;align-items:stretch'>";
-    page += "<input id='wifi_ssid' name='wifi_ssid' value='" + cfg.wifiSSID + "' placeholder='Type SSID or scan' style='flex:1;margin:0'>";
-    page += "<button type='button' id='wifiScanBtn' class='btn btn-outline' style='width:80px;padding:0;margin:0' onclick='scanWifi()'>Scan</button></div>";
-    page += "<div id='wifi-results' style='display:none;background:var(--elevated);border-radius:8px;padding:6px;margin-top:-6px;margin-bottom:14px;max-height:200px;overflow-y:auto'></div>";
-    page += "<label>Password</label><input type='password' name='wifi_pass' value='' placeholder='" + pwPlaceholder(cfg.wifiPass, "") + "' autocomplete='off'>";
-    page += "</div></div>";
-
-    // ---------- Panel 1: MQTT ----------
-    page += "<div class='cfg-panel' data-panel='1'><div class='card'>";
-    page += "<label>Host</label><input name='mqtt_host' value='" + cfg.mqttHost + "' placeholder='homeassistant.local'>";
-    page += "<div class='row'><div><label>Port</label><input name='mqtt_port' type='number' value='" + String(cfg.mqttPort) + "'></div>";
-    page += "<div><label>Client ID</label><input name='mqtt_cid' value='" + cfg.mqttClientId + "'></div></div>";
-    page += "<label>Username</label><input name='mqtt_user' value='" + cfg.mqttUser + "' placeholder='optional'>";
-    page += "<label>Password</label><input type='password' name='mqtt_pass' value='' placeholder='" + pwPlaceholder(cfg.mqttPass, "optional") + "' autocomplete='off'>";
-    if (cfg.mqttPass.length())
-        page += "<label style='font-weight:400'><input type='checkbox' name='mqtt_pass_clear' value='1' style='width:auto;margin-right:6px'>Remove the saved password</label>";
-    page += "</div></div>";
-
-    // ---------- Panel 2: Charger BLE ----------
-    page += "<div class='cfg-panel' data-panel='2'><div class='card'>";
-    page += "<button type='button' id='scanBtn' class='btn btn-outline' style='margin-bottom:12px' onclick='startScan()'>Scan for Chargers</button>";
-    page += "<div id='scanResults'></div>";
-    page += "<label>BLE Address</label><input id='ble_addr' name='ble_addr' value='" + cfg.bleAddr + "' placeholder='6C1DEB309808' onchange='formatMAC(this)'>";
-    page += "<p class='help'>With or without colons</p>";
-    page += "<label>Bluetooth Passcode <span style='color:var(--text3);font-weight:400'>(also called \"BLE PIN\")</span></label><input name='ble_pin' value='' placeholder='" + pwPlaceholder(cfg.blePin, "Leave blank if your firmware has no passcode") + "'>";
-    if (cfg.blePin.length())
-        page += "<label style='font-weight:400'><input type='checkbox' name='ble_pin_clear' value='1' style='width:auto;margin-right:6px'>Remove the saved passcode</label>";
-    page += "<p class='help'>For Pulsar Plus / newer Pulsar MAX firmware (6.11+): open the Wallbox app, go to your charger &rarr; Settings, and look for <b>Bluetooth Passcode</b>. Copy that 8-digit code here. On older firmware leave blank.</p>";
-    page += "</div></div>";
-
-    // ---------- Panel 3: Web Security ----------
-    page += "<div class='cfg-panel' data-panel='3'><div class='card'>";
-    if (!cfg.authEnabled || cfg.authPass.length() == 0) {
-        page += "<div style='background:rgba(245,158,11,.10);border:1px solid rgba(245,158,11,.30);border-radius:8px;padding:10px;margin-bottom:10px;font-size:.85em;color:#f59e0b'>";
-        page += "&#x26A0; <b>No password set.</b> Anyone on your local network can control the charger via this UI. ";
-        page += "Set a password below (we'll enable auth automatically when you save).";
-        page += "</div>";
-    }
-    page += "<label>Enable Authentication</label>";
-    page += "<select name='auth_en'><option value='0'" + String(cfg.authEnabled ? "" : " selected") + ">Disabled</option><option value='1'" + String(cfg.authEnabled ? " selected" : "") + ">Enabled</option></select>";
-    page += "<div class='row'>";
-    page += "<div><label>Username</label><input name='auth_user' value='" + cfg.authUser + "'></div>";
-    page += "<div><label>Password <span style='color:var(--text3);font-weight:400'>(recommended)</span></label><input type='password' name='auth_pass' value='' placeholder='" + pwPlaceholder(cfg.authPass, "Leave blank to skip - local network only") + "' autocomplete='new-password'>";
-    if (cfg.authPass.length())
-        page += "<label style='font-weight:400'><input type='checkbox' name='auth_pass_clear' value='1' style='width:auto;margin-right:6px'>Remove the saved password</label>";
-    page += "</div>";
-    page += "</div>";
-    page += "<p class='help'>When enabled, all control actions and OTA require login. Dashboard viewing remains open. If you set a password and leave auth disabled, we'll enable it for you.</p>";
-    page += "</div></div>";
-
-    // ---------- Panel 4: Advanced ----------
-    page += "<div class='cfg-panel' data-panel='4'><div class='card'>";
-    page += "<label>Charger model</label><select name='chg_model'>";
-    page += String("<option value='max'") + (cfg.chargerModel == "max" ? " selected" : "") + ">Pulsar MAX (single-char)</option>";
-    page += String("<option value='plus'") + (cfg.chargerModel == "plus" ? " selected" : "") + ">Pulsar Plus (dual-char)</option>";
-    page += String("<option value='copper'") + (cfg.chargerModel == "copper" ? " selected" : "") + ">Copper SB (Plus protocol &mdash; experimental)</option>";
-    page += String("<option value='quasar'") + (cfg.chargerModel == "quasar" ? " selected" : "") + ">Quasar (Plus protocol &mdash; experimental)</option>";
-    page += String("<option value='quasar2'") + (cfg.chargerModel == "quasar2" ? " selected" : "") + ">Quasar 2 / V2H (Plus protocol &mdash; experimental)</option>";
-    page += String("<option value='custom'") + (cfg.chargerModel == "custom" ? " selected" : "") + ">Custom (set UUIDs below)</option>";
-    page += "</select>";
-    page += "<p class='help'>Picking <b>Pulsar Plus</b> auto-fills the Nordic UART UUIDs on save. Use <b>Custom</b> if you know better.</p>";
-    page += "<label>Service UUID</label><input name='ble_svc' value='" + cfg.bleService + "' style='font-size:12px;font-family:monospace'>";
-    page += "<label>Char UUID (write &mdash; also notify in single-char mode)</label><input name='ble_chr' value='" + cfg.bleChar + "' style='font-size:12px;font-family:monospace'>";
-    page += "<label>TX/Notify Char UUID (optional &mdash; leave blank for single-char Pulsar MAX)</label><input name='ble_txchr' value='" + cfg.bleTxChar + "' placeholder='Required for Pulsar Plus' style='font-size:12px;font-family:monospace'>";
-    page += "<div class='row'><div><label>Status Poll (ms)</label><input name='poll_status' type='number' value='" + String(cfg.statusPollMs) + "'></div>";
-    page += "<div><label>Realtime Poll (ms)</label><input name='poll_rt' type='number' value='" + String(cfg.realtimePollMs) + "'></div></div>";
-    page += "<div class='row'><div><label>Charge Reminder Lead (min)</label><input name='rem_lead' type='number' min='0' max='1440' value='" + String(cfg.reminderLeadMin) + "'><p class='help' style='margin:4px 0 0'>Minutes before a scheduled charge to flag \"not plugged in\". 0 disables.</p></div><div></div></div>";
-    // Mains voltage — used to derive charge power from phase currents on the
-    // original/Zentri Pulsar, which doesn't report power directly (#12).
-    {
-        struct { uint32_t v; const char* label; } volts[] = {
-            {230, "230 V &mdash; UK / EU / Australia / Asia"},
-            {240, "240 V &mdash; North America (Level 2)"},
-            {208, "208 V &mdash; North America (3-phase)"},
-            {200, "200 V &mdash; Japan"},
-            {120, "120 V &mdash; North America (Level 1)"},
-            {127, "127 V &mdash; Latin America"},
-        };
-        bool known = false;
-        page += "<label>Mains Voltage</label><select name='mains_v'>";
-        for (auto& o : volts) {
-            bool sel = (cfg.mainsVoltage == o.v);
-            known = known || sel;
-            page += String("<option value='") + o.v + "'" + (sel ? " selected" : "") + ">" + o.label + "</option>";
-        }
-        // Preserve any custom value the user set via JSON/API.
-        if (!known)
-            page += String("<option value='") + cfg.mainsVoltage + "' selected>" + cfg.mainsVoltage + " V &mdash; custom</option>";
-        page += "</select>";
-        page += "<p class='help'>Used only when the charger doesn't report power directly (original Pulsar). Ignored if a Power Meter accessory is fitted &mdash; its measured voltage is used instead.</p>";
-    }
-    // Charge control owner — who is allowed to autonomously start/stop charging.
-    page += "<div class='row'><div><label>Charge Control Owner</label><select name='ctrl_owner'>";
-    {
-        static const char* ctrlOpts[][2] = {
-            {"wallbox_schedule", "Wallbox native schedule"},
-            {"integration",      "Home Assistant Integration"},
-            {"addon",            "Home Assistant Add-on"},
-            {"none",             "None (manual / plug-in only)"},
-        };
-        for (auto& o : ctrlOpts) {
-            page += "<option value='"; page += o[0]; page += "'";
-            if (cfg.controlOwner == o[0]) page += " selected";
-            page += ">"; page += o[1]; page += "</option>";
-        }
-    }
-    page += "</select><p class='help' style='margin:4px 0 0'>Who decides when to charge. The chosen one controls; the others stand down. Manual always works.</p></div><div></div></div>";
-    page += "<div class='row'><div><label>HA Prefix</label><input name='ha_prefix' value='" + cfg.haDiscoveryPrefix + "'></div>";
-    page += "<div><label>Device ID</label><input name='ha_devid' value='" + cfg.haDeviceId + "'></div></div>";
-    // Publish HA MQTT discovery — turn off if driving HA via the HACS
-    // Integration instead, to avoid duplicate entities. Off clears the
-    // retained configs so HA removes the MQTT entities.
-    page += "<div class='row'><div><label>HA MQTT Discovery</label><select name='ha_disc'>";
-    page += String("<option value='1'") + (cfg.haDiscoveryEnabled ? " selected" : "") + ">On &mdash; create HA entities via MQTT</option>";
-    page += String("<option value='0'") + (!cfg.haDiscoveryEnabled ? " selected" : "") + ">Off &mdash; I use the HACS Integration</option>";
-    page += "</select><p class='help' style='margin:4px 0 0'>Turn <b>Off</b> if you add the charger to HA with the HACS Integration instead &mdash; avoids duplicate entities. Off removes the MQTT entities from HA.</p></div><div></div></div>";
-    // Heartbeat failsafe (wb_failsafe.h). Off by default.
-    page += "<h3 style='margin:18px 0 6px;font-size:1em'>&#x1F6E1; Heartbeat Failsafe</h3>";
-    page += "<div class='row'><div><label>Failsafe</label><select name='fs_en'>";
-    page += String("<option value='0'") + (!cfg.failsafeEnabled ? " selected" : "") + ">Off</option>";
-    page += String("<option value='1'") + (cfg.failsafeEnabled ? " selected" : "") + ">On &mdash; lower the current when the heartbeat stops</option>";
-    page += "</select></div>";
-    page += "<div><label>Trip on HA offline</label><select name='fs_haoff'>";
-    page += String("<option value='0'") + (!cfg.failsafeHaOffline ? " selected" : "") + ">No</option>";
-    page += String("<option value='1'") + (cfg.failsafeHaOffline ? " selected" : "") + ">Yes &mdash; also on every clean HA restart</option>";
-    page += "</select></div></div>";
-    page += "<div class='row'><div><label>Heartbeat timeout (s)</label><input type='number' name='fs_to' min='60' max='3600' value='" + String(cfg.failsafeTimeoutS) + "'></div>";
-    page += "<div><label>Failsafe current (A)</label><input type='number' name='fs_amp' min='6' max='32' value='" + String(cfg.failsafeAmps) + "'></div></div>";
-    page += "<p class='help' style='margin:4px 0 0'>No heartbeat (MQTT <code>&lt;base&gt;/cmd/heartbeat</code> or <code>POST /api/heartbeat</code>) "
-            "within the timeout: the charger is lowered to the failsafe current until the next one. See docs/HOME_ASSISTANT.md.</p>";
-    page += "</div></div>";
-
-    // ---------- Save button (outside panels so always visible) ----------
-    page += "<button type='submit' class='btn btn-success' style='margin-top:12px'>&#x1F4BE; Save &amp; Reboot</button></form>";
-    page += "<a href='/ota' class='btn btn-outline' style='margin-top:10px'>&#x1F4E6; Firmware Update</a> ";
-    page += "<a href='/setup' class='btn btn-outline' style='margin-top:10px;margin-left:6px'>&#x1F9ED; Run setup wizard</a>";
-
-    // Tab nav JS (kept simple — toggle .active on tabs + panels).
-    page += R"HTML(
-<script>
-function cfgTab(n){
-  document.querySelectorAll('.cfg-tab').forEach(function(t,i){t.classList.toggle('active',i===n)});
-  document.querySelectorAll('.cfg-panel').forEach(function(p,i){p.classList.toggle('active',i===n)});
-  // Persist last-opened tab so the user lands back in the same place
-  // after a save+reboot (cosmetic, not security-sensitive).
-  try{localStorage.setItem('wb-cfg-tab',String(n))}catch(e){}
-}
-try{var n=parseInt(localStorage.getItem('wb-cfg-tab')||'0',10);if(n>=0&&n<5)cfgTab(n)}catch(e){}
-</script>
-)HTML";
-
-    // Backup & Restore — passwords/PINs are masked in the export, so the
-    // download is safe to share. Restore preserves the existing secrets
-    // when a field is "***" in the upload.
-    page += "<div class='card' style='margin-top:14px'><div class='card-header'><span class='card-icon'>&#x1F4BE;</span><h2>Backup &amp; Restore</h2></div>";
-    page += "<p class='help' style='margin-bottom:10px'>Download saves the current config as JSON (passwords masked). Restore applies a previously saved config and reboots.</p>";
-    page += "<a href='/api/config/export' download='wallbox-config.json' class='btn btn-outline' style='margin-right:8px;text-decoration:none'>&#x2B07; Download config</a>";
-    page += "<label style='margin-top:14px'>Restore from file</label>";
-    page += "<input type='file' id='cfg-file' accept='.json,application/json' style='margin-bottom:10px'>";
-    page += "<button type='button' class='btn btn-outline' onclick='doRestore()'>&#x2B06; Restore &amp; Reboot</button>";
-    page += "<p id='restore-status' style='font-size:.82em;color:var(--text3);margin-top:8px'></p>";
-    page += "<script>function doRestore(){var f=document.getElementById('cfg-file').files[0];var st=document.getElementById('restore-status');if(!f){st.textContent='Pick a file first.';st.style.color='var(--warning)';return}var r=new FileReader();r.onload=function(){fetch('/api/config/import?csrf=" + csrfToken + "',{method:'POST',headers:{'Content-Type':'application/json'},body:r.result}).then(function(resp){return resp.json()}).then(function(d){if(d.ok){st.textContent='Imported — rebooting...';st.style.color='var(--success)'}else{st.textContent='Failed: '+(d.error||'unknown');st.style.color='var(--danger)'}}).catch(function(e){st.textContent='Error: '+e;st.style.color='var(--danger)'})};r.readAsText(f)}</script>";
-    page += "</div>";
-
-    // Reboot (keeps config) — useful for capturing a fresh boot trace
-    page += "<button type='button' class='btn btn-outline' style='margin-top:10px' onclick='confirm2(\"Reboot the gateway? Config is preserved.\",function(){fetch(\"/api/reboot?csrf=" + csrfToken + "\",{method:\"POST\"}).then(function(){location.href=\"/logs\"}).catch(function(){})})'>&#x21BB; Reboot Gateway</button>";
-
-    page += "<button type='button' class='btn btn-danger' style='margin-top:10px' onclick='confirm2(\"Erase all settings and reboot into setup mode?\",function(){var f=document.createElement(\"form\");f.method=\"POST\";f.action=\"/reset\";var i=document.createElement(\"input\");i.type=\"hidden\";i.name=\"csrf\";i.value=\"" + csrfToken + "\";f.appendChild(i);document.body.appendChild(f);f.submit()})'>&#x1F5D1; Factory Reset</button>";
-
-    return page;
-}
-
-// Whole /config page as one String. Only the legacy sync server (port 81)
-// still uses this; the async server sends head/body/foot separately.
+// /config shell for the sync server (setup AP, and port 81). The async server
+// sends head / shell / foot separately. The fixed body comes from flash at
+// /config/body.gz (wb_config_page.h).
 String wb_buildConfigPage() {
     String page = htmlHead("Config");
-    page += wb_buildConfigBody();
+    page += wb_config_page::shell();
     page += htmlFoot("/config");
     return page;
 }
@@ -5166,6 +4949,13 @@ static void registerRoutes() {
             String((unsigned long)DASH_BODY_RAW_LEN));
         http.send_P(200, "text/html",
             (const char*)DASH_BODY_GZ, DASH_BODY_GZ_LEN);
+    });
+    http.on("/config/body.gz", []() {
+        // No auth: /config is open (it is where a login is set up). (#102)
+        http.sendHeader("Content-Encoding", "gzip");
+        http.sendHeader("Cache-Control", "no-store");
+        http.send_P(200, "text/html", (const char*)wb_config_page::bodyGz(),
+                    wb_config_page::bodyGzLen());
     });
     http.on("/sessions/body.gz", []() {
         // No auth — /sessions is an open page; its body must be open too. (#103)
